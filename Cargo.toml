@@ -1,0 +1,29 @@
+[package]
+name = "luwe-settings"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "LUWE desktop settings center"
+
+[lib]
+name = "luwe_settings"
+path = "src/lib.rs"
+
+[[bin]]
+name = "luwe-settings"
+path = "src/main.rs"
+
+[dependencies]
+futures-util = "0.3"
+gtk4 = "0.10"
+libc = "0.2"
+luwe-sdk-controls = { git = "https://github.com/tsic404/luwe-sdk", rev = "a52bc83677111a474527638ae0ba961e9ea581dc" }
+luwe-sdk-locale = { git = "https://github.com/tsic404/luwe-sdk", rev = "a52bc83677111a474527638ae0ba961e9ea581dc" }
+luwe-services = { git = "https://github.com/tsic404/luwe-services", rev = "b5147f44c7db1e1ea6d11cf79f67aae3f4db7237" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
