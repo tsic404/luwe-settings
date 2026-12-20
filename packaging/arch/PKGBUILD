@@ -1,0 +1,34 @@
+# Arch Linux package for luwe-settings (ADR-005 option D, testing-AUR style).
+# This VCS package builds the latest `main` commit and does not pin a hash;
+# record the installed commit as evidence. ADR-005 version locks (ALA snapshot
+# date and exact pkgver-pkgrel) apply to the distribution baseline core system
+# dependencies, not to LUWE's own packages.
+pkgname=luwe-settings
+pkgver=0.1.0
+pkgver() {
+  cd "$srcdir/${pkgname}"
+  awk '/^version[[:space:]]*=/ { gsub(/["]/, "", $3); print $3; exit }' Cargo.toml
+}
+pkgrel=1
+pkgdesc="LUWE desktop settings center"
+arch=('x86_64' 'aarch64')
+url="https://github.com/tsic404/luwe-settings"
+license=('custom:pending')  # no license has been declared by the rights holder
+# The controls contract requires GTK 4.8 and Rust 1.88 at minimum.
+depends=('glibc' 'gtk4>=4.8')
+makedepends=('git' 'cargo' 'rust' 'pkgconf')
+source=("git+https://github.com/tsic404/luwe-settings.git#branch=main")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/${pkgname}"
+  cargo build --release --locked
+}
+
+package() {
+  cd "$srcdir/${pkgname}"
+  install -Dm755 target/release/luwe-settings \
+    "$pkgdir/usr/bin/luwe-settings"
+  install -Dm644 packaging/applications/luwe-settings.desktop \
+    "$pkgdir/usr/share/applications/luwe-settings.desktop"
+}

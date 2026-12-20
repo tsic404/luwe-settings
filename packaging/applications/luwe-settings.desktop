@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=设置
+Name[en]=Settings
+Comment=管理个人桌面偏好与需授权的整机设置
+Comment[en]=Manage personal desktop preferences and authorized workstation-wide settings
+Exec=luwe-settings
+Terminal=false
+Categories=Settings;
+Keywords=preferences;system;
+Keywords[en]=preferences;system;
+Keywords[zh_CN]=偏好;系统;

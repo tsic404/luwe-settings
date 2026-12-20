@@ -37,10 +37,16 @@ application for the user.
 
 ## Status
 
-**Design only.** This repository contains no code, no build, no package, and no
-release, so there is nothing to install or run yet. The authoritative behavior
-is the design in the project design repository (`tsic/lume-design`, private;
-ask a maintainer for access), under `luwe-settings/`:
+**Initial implementation in place.** The first code PR adds the Rust/GTK 4
+application host, the data model and state machine, a `luwe-services` client
+adapter, page control models for all categories, unit tests and CI. The GTK
+host renders the shared SDK controls, supports the 1100 × 680 and 360 × 620
+layouts, category search and keyboard navigation; full runtime acceptance
+against live hardware services still follows.
+The authoritative behavior is the design in the project design repository
+(`tsic/lume-design`, private; ask a maintainer for access), under
+`luwe-settings/`, anchored at
+`tsic/lume-design@0a9751a333a713cf2a57bf48f21cddc9768f66fd`:
 
 - `01-scope.md` — position, goals, scope, and forbidden behavior.
 - `design/contracts.md` and `design/modules.md` — external contracts and module
@@ -50,7 +56,92 @@ ask a maintainer for access), under `luwe-settings/`:
 - `verification/criteria.md` and `verification/uat.md` — acceptance criteria and
   user acceptance steps.
 
+## Architecture
+
+- `src/model.rs` — pages, scopes, row phases and the SDK control model helpers.
+- `src/services/` — the only path to `org.luwe.Services1`. `wire.rs` parses
+  snapshots without inventing missing values, `live.rs` owns the background
+  D-Bus runtime, and `fake.rs` drives unit tests and the offline fallback.
+- `src/controller.rs` — drafts, previews, scoped preference writes, pending
+  actions and read-back reconciliation. Shared writes stay closed unless
+  Services publishes the capability; only login-owned attributed audio streams
+  are written as login scope.
+- `src/dnd.rs`, `src/display.rs`, `src/preferences.rs`, `src/locale.rs` —
+  focused rules for the weekly DND plan, bounded display trials, scoped
+  preference stores and SDK locale preview.
+- `src/pages.rs` — host-owned page skeletons for all 14 categories, using only
+  merged `luwe-sdk-controls` model types. Pages without a formal client or
+  authorization path keep readable facts and disable writes with a reason.
+- `src/main.rs` — GTK 4 window, responsive host around the shared SDK
+  controls, category navigation and search, and headless `--self-check` /
+  `--version` modes.
+
+## Build, test and run
+
+```sh
+cargo build
+cargo test
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo run -- --self-check
+cargo run            # 1100 × 680 GTK 4 window; needs a graphical session
+cargo run -- --narrow  # 360 × 620 narrow window
+```
+
+The `Makefile` exposes the same entry points (`make check`, `make run`).
+CI runs formatting, clippy, tests, build and `--self-check` on Ubuntu with
+GTK 4 development headers.
+
+## Install and launcher entry
+
+`make install` builds the release binary and installs `/usr/bin/luwe-settings`
+plus the standard Desktop Entry `/usr/share/applications/luwe-settings.desktop`.
+Both honor `DESTDIR` and `PREFIX` for staged or prefix installs, including
+paths containing spaces:
+
+```sh
+make install DESTDIR="$pkgdir" PREFIX=/usr
+```
+
+The Desktop Entry names the application 「设置」, sets `Exec=luwe-settings` and
+uses the `Settings` main category. On Arch Linux, `packaging/arch/PKGBUILD`
+provides a VCS recipe that tracks `main` and installs the same binary and
+Desktop Entry when built from a commit containing them; it is not itself a
+released artifact for this candidate.
+
+This repository delivers the entry file and its install rules only. The
+current `luwe-shell` launcher renders demo snapshot data; its existing Desktop
+Entry filtering does not read `/usr/share/applications` yet, so launcher
+discovery and launch of the installed Settings entry still require the real
+Shell/Session integration and verification in a LUWE session.
+
+`make check` runs the static packaging consistency test
+`packaging_entry_point_matches_binary_and_desktop_file`, which parses the
+Desktop Entry and checks that the active install rules in the Makefile and
+PKGBUILD install the expected binary and entry with the same `Exec` binary
+name. It does not exercise a real launcher.
+
+## Current boundaries and unverified items
+
+- Facts and writes go only through `luwe-services`; Settings never opens DRM,
+  evdev, ALSA, BlueZ or UPower directly.
+- Seat management, display layout trials, input/shortcut/IME, lock screen,
+  recent-history clearing, default apps, remote policy, system language and
+  app banners have no confirmed client/authorization path yet; those pages are
+  read-only or disabled with visible reasons.
+- Unit tests do not cover live hardware services or D-Bus authorization flows;
+  those user journeys are checked separately. The GTK host is exercised on the
+  desktop with a local `luwe-services` fixture for protocol-level pages, but
+  real hardware devices (network, audio, Bluetooth, power, displays) still
+  require runtime acceptance on a real session.
+- Installed launcher discovery and launch are not verified here: the current
+  Shell launcher uses demo data, so the installed entry needs real Shell and
+  Session integration plus verification in a LUWE session.
+- `luwe-sdk-locale` preview needs the installed CLDR/tzdb data pack; if it is
+  absent the page reports the preview as unavailable instead of using host
+  locale data.
+
 ## Contributing
 
-There is no contribution guide, test suite, release process, or security
-policy published yet; open an issue here for now. No license has been declared.
+There is no contribution guide, release process, or security policy published
+yet; open an issue here for now. No license has been declared.
