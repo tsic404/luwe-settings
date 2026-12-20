@@ -1,4 +1,5 @@
 CARGO ?= cargo
+XVFB ?= xvfb-run -a
 PREFIX ?= /usr
 DESTDIR ?=
 
@@ -11,7 +12,7 @@ release:
 	$(CARGO) build --release --locked
 
 test:
-	$(CARGO) test --locked
+	$(XVFB) $(CARGO) test --locked
 
 fmt:
 	$(CARGO) fmt --all

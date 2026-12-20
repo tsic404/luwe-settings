@@ -17,8 +17,9 @@ use crate::controller::{
 };
 use crate::display::TrialPhase;
 use crate::model::{
-    action_id, button_control, disabled, field_control, message_action, message_control, read_only,
-    selection_control, selection_option, switch_control, PageId, PageView, RowStatus,
+    action_id, button_control, combined_row_outcome, disabled, field_control, message_action,
+    message_control, read_only, selection_control, selection_option, switch_control, PageId,
+    PageView, RowOutcome, RowStatus,
 };
 use crate::preferences::keys;
 use crate::services::wire::{
@@ -26,12 +27,71 @@ use crate::services::wire::{
     PowerFacts, PowerProfileFacts, SystemLayoutFacts, SystemTimezoneFacts, VolumeFacts,
 };
 
+#[derive(Default)]
+struct PageDraft {
+    controls: Vec<ControlModel>,
+    outcomes: BTreeMap<String, RowOutcome>,
+}
+
+impl PageDraft {
+    fn push(&mut self, control: ControlModel) {
+        self.controls.push(control);
+    }
+
+    fn result(
+        &mut self,
+        control: ControlModel,
+        controller: &SettingsController,
+        row_key: &str,
+        scope: &str,
+    ) {
+        let id = control.control_id().as_str().to_string();
+        if let Some(outcome) = RowOutcome::from_status(&id, scope, &controller.row(row_key).status)
+        {
+            self.outcomes.insert(id, outcome);
+        }
+        self.controls.push(control);
+    }
+
+    fn with_outcome(&mut self, control: ControlModel, outcome: Option<RowOutcome>) {
+        if let Some(outcome) = outcome {
+            self.outcomes
+                .insert(control.control_id().as_str().to_string(), outcome);
+        }
+        self.controls.push(control);
+    }
+
+    /// Clears are receipts for an explicit null write; the controller stores
+    /// them as `Saved`, so the typed outcome distinguishes the clear.
+    fn cleared(
+        &mut self,
+        control: ControlModel,
+        controller: &SettingsController,
+        row_key: &str,
+        scope: &str,
+    ) {
+        let id = control.control_id().as_str().to_string();
+        let status = controller.row(row_key).status;
+        let outcome = match status {
+            RowStatus::Saved { .. } => Some(RowOutcome::cleared(&id, scope)),
+            _ => RowOutcome::from_status(&id, scope, &status),
+        };
+        self.with_outcome(control, outcome);
+    }
+}
+
+impl Extend<ControlModel> for PageDraft {
+    fn extend<T: IntoIterator<Item = ControlModel>>(&mut self, iter: T) {
+        self.controls.extend(iter);
+    }
+}
+
 pub fn render(controller: &SettingsController) -> PageView {
     if controller.narrow && controller.categories_open {
         return categories_view(controller);
     }
     let page = controller.page();
-    let mut controls = Vec::new();
+    let mut controls = PageDraft::default();
     controls.extend(common_notices(controller));
     match page {
         PageId::AccountSeats => account_seats(controller, &mut controls),
@@ -70,11 +130,13 @@ pub fn render(controller: &SettingsController) -> PageView {
             direction: Direction::Ltr,
         }));
     }
+    let PageDraft { controls, outcomes } = controls;
     PageView {
         page,
         title: page.title().to_string(),
         scope: page.scope_label().to_string(),
         controls,
+        row_outcomes: outcomes,
     }
 }
 
@@ -84,6 +146,7 @@ fn categories_view(controller: &SettingsController) -> PageView {
         title: "分类".to_string(),
         scope: "搜索或选择分类；返回后恢复当前页".to_string(),
         controls: controller.categories_controls(),
+        row_outcomes: BTreeMap::new(),
     }
 }
 
@@ -130,6 +193,13 @@ fn row_status(controller: &SettingsController, key: &str) -> BusinessStatus {
 fn row_feedback(controller: &SettingsController, key: &str) -> Option<String> {
     let row = controller.row(key);
     row.status.feedback_text(row.last_confirmed.as_deref())
+}
+
+fn row_validation_hint(controller: &SettingsController, key: &str) -> Option<String> {
+    controller
+        .row(key)
+        .validation_error
+        .map(|detail| format!("输入有误：{detail}"))
 }
 
 fn merge_helper(base: Option<String>, feedback: Option<String>) -> Option<String> {
@@ -269,7 +339,7 @@ fn missing_note(missing: &[String]) -> Option<String> {
 
 // -- 1. Account and seats --------------------------------------------------
 
-fn account_seats(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn account_seats(controller: &SettingsController, controls: &mut PageDraft) {
     controls.extend(domain_notice(controller, "account_profile", "账号资料"));
     if let Some(state) = controller.domain("account_profile") {
         if state.is_online() {
@@ -316,14 +386,19 @@ fn account_seats(controller: &SettingsController, controls: &mut Vec<ControlMode
         }
     }
 
-    controls.push(button_control(
+    controls.result(
+        button_control(
+            "account.password",
+            "account.password",
+            "更改密码",
+            disabled("密码变更需系统可信对话；Settings 不接收或保存凭据"),
+            row_status(controller, "account.password"),
+            row_feedback(controller, "account.password"),
+        ),
+        controller,
         "account.password",
-        "account.password",
-        "更改密码",
-        disabled("密码变更需系统可信对话；Settings 不接收或保存凭据"),
-        row_status(controller, "account.password"),
-        row_feedback(controller, "account.password"),
-    ));
+        "账号安全",
+    );
     controls.push(switch_control(
         "account.auto_login",
         "account.auto_login",
@@ -345,43 +420,63 @@ fn account_seats(controller: &SettingsController, controls: &mut Vec<ControlMode
         Some("本登录偏好"),
         Some("席位名字只用于辨识与选择，不代表当前归属；尚无 Seat 管理客户端".into()),
     ));
-    controls.push(button_control(
-        "account.seat.new",
-        "account.seat.new",
-        "新建空席",
-        disabled("尚无 Seat 管理客户端与授权路径；不直接访问输入或显示设备"),
-        row_status(controller, "account.seat"),
-        row_feedback(controller, "account.seat"),
-    ));
-    controls.push(button_control(
-        "account.seat.assign",
-        "account.seat.assign",
-        "分配设备",
-        disabled("尚无 Seat 管理客户端与授权路径；不能从在用席强取设备"),
-        row_status(controller, "account.seat"),
-        row_feedback(controller, "account.seat"),
-    ));
-    controls.push(button_control(
-        "account.seat.release",
-        "account.seat.release",
-        "释放设备",
-        disabled("尚无 Seat 管理客户端与授权路径"),
-        row_status(controller, "account.seat"),
-        row_feedback(controller, "account.seat"),
-    ));
-    controls.push(button_control(
-        "account.seat.remove",
-        "account.seat.remove",
-        "移除空闲席",
-        disabled("尚无 Seat 管理客户端与授权路径；在用席不能移除"),
-        row_status(controller, "account.seat"),
-        row_feedback(controller, "account.seat"),
-    ));
+    controls.result(
+        button_control(
+            "account.seat.new",
+            "account.seat.new",
+            "新建空席",
+            disabled("尚无 Seat 管理客户端与授权路径；不直接访问输入或显示设备"),
+            row_status(controller, "account.seat"),
+            row_feedback(controller, "account.seat"),
+        ),
+        controller,
+        "account.seat",
+        "本席授权",
+    );
+    controls.result(
+        button_control(
+            "account.seat.assign",
+            "account.seat.assign",
+            "分配设备",
+            disabled("尚无 Seat 管理客户端与授权路径；不能从在用席强取设备"),
+            row_status(controller, "account.seat"),
+            row_feedback(controller, "account.seat"),
+        ),
+        controller,
+        "account.seat",
+        "从获准空闲设备组选择",
+    );
+    controls.result(
+        button_control(
+            "account.seat.release",
+            "account.seat.release",
+            "释放设备",
+            disabled("尚无 Seat 管理客户端与授权路径"),
+            row_status(controller, "account.seat"),
+            row_feedback(controller, "account.seat"),
+        ),
+        controller,
+        "account.seat",
+        "保留席位",
+    );
+    controls.result(
+        button_control(
+            "account.seat.remove",
+            "account.seat.remove",
+            "移除空闲席",
+            disabled("尚无 Seat 管理客户端与授权路径；在用席不能移除"),
+            row_status(controller, "account.seat"),
+            row_feedback(controller, "account.seat"),
+        ),
+        controller,
+        "account.seat",
+        "仅可管理的空闲席",
+    );
 }
 
 // -- 2. Overview -----------------------------------------------------------
 
-fn overview(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn overview(controller: &SettingsController, controls: &mut PageDraft) {
     for page in controller.visible_pages() {
         if page == PageId::Overview {
             continue;
@@ -406,7 +501,7 @@ fn overview(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
 
 // -- 3. Display and layout -------------------------------------------------
 
-fn display_layout(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn display_layout(controller: &SettingsController, controls: &mut PageDraft) {
     controls.push(message_control(
         "display.authority",
         "布局与缩放需 Seatloom 授权",
@@ -459,34 +554,44 @@ fn display_layout(controller: &SettingsController, controls: &mut Vec<ControlMod
                         Some(max) => format!("最大 {}", format_brightness(max)),
                         None => "最大亮度未读取".into(),
                     };
-                    controls.push(field_control(
-                        &format!("display.brightness.{}", level.id),
-                        &row_key,
-                        &format!("背光 · {}", level.id),
-                        Some("%"),
-                        Some("本席 · 该输出"),
-                        value.as_deref(),
-                        gate(controller, &row_key, availability),
-                        merge_helper(
-                            Some(format!(
-                                "{max_note}；读值与目标分开；只提交所选输出的变更意愿"
-                            )),
-                            row_feedback(controller, &row_key),
+                    controls.result(
+                        field_control(
+                            &format!("display.brightness.{}", level.id),
+                            &row_key,
+                            &format!("背光 · {}", level.id),
+                            Some("%"),
+                            Some("本席 · 该输出"),
+                            value.as_deref(),
+                            gate(controller, &row_key, availability),
+                            merge_helper(
+                                Some(format!(
+                                    "{max_note}；读值与目标分开；只提交所选输出的变更意愿"
+                                )),
+                                row_feedback(controller, &row_key),
+                            ),
                         ),
-                    ));
+                        controller,
+                        &row_key,
+                        "本席 · 该输出",
+                    );
                 }
             }
         }
     }
 
-    controls.push(button_control(
-        "display.apply",
+    controls.result(
+        button_control(
+            "display.apply",
+            "display.trial",
+            "应用布局候选",
+            disabled("尚无 Seatloom 显示布局客户端与授权路径；预览不写设备"),
+            row_status(controller, "display.trial"),
+            row_feedback(controller, "display.trial"),
+        ),
+        controller,
         "display.trial",
-        "应用布局候选",
-        disabled("尚无 Seatloom 显示布局客户端与授权路径；预览不写设备"),
-        row_status(controller, "display.trial"),
-        row_feedback(controller, "display.trial"),
-    ));
+        "布局候选",
+    );
     controls.push(button_control(
         "display.preview",
         "display.preview",
@@ -497,7 +602,7 @@ fn display_layout(controller: &SettingsController, controls: &mut Vec<ControlMod
     ));
 }
 
-fn display_trial_state(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn display_trial_state(controller: &SettingsController, controls: &mut PageDraft) {
     let phase = controller.display_trial.phase();
     match phase {
         TrialPhase::Idle => {}
@@ -529,22 +634,32 @@ fn display_trial_state(controller: &SettingsController, controls: &mut Vec<Contr
                 MessageSeverity::Warning,
                 None,
             ));
-            controls.push(button_control(
-                "display.keep",
-                "display.keep",
-                "保留",
-                disabled("尚无 Seatloom 显示布局客户端与授权路径"),
-                row_status(controller, "display.trial"),
-                row_feedback(controller, "display.trial"),
-            ));
-            controls.push(button_control(
-                "display.restore",
-                "display.restore",
-                "恢复",
-                disabled("尚无 Seatloom 显示布局客户端与授权路径"),
-                row_status(controller, "display.trial"),
-                row_feedback(controller, "display.trial"),
-            ));
+            controls.result(
+                button_control(
+                    "display.keep",
+                    "display.keep",
+                    "保留",
+                    disabled("尚无 Seatloom 显示布局客户端与授权路径"),
+                    row_status(controller, "display.trial"),
+                    row_feedback(controller, "display.trial"),
+                ),
+                controller,
+                "display.trial",
+                "15 秒窗口内确认",
+            );
+            controls.result(
+                button_control(
+                    "display.restore",
+                    "display.restore",
+                    "恢复",
+                    disabled("尚无 Seatloom 显示布局客户端与授权路径"),
+                    row_status(controller, "display.trial"),
+                    row_feedback(controller, "display.trial"),
+                ),
+                controller,
+                "display.trial",
+                "整组恢复原布局",
+            );
         }
         TrialPhase::Kept {
             expected, actual, ..
@@ -625,7 +740,7 @@ fn display_trial_state(controller: &SettingsController, controls: &mut Vec<Contr
 
 // -- 4. Network ------------------------------------------------------------
 
-fn network(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn network(controller: &SettingsController, controls: &mut PageDraft) {
     controls.extend(domain_notice(controller, "network", "网络"));
     let Some(state) = controller.domain("network") else {
         return;
@@ -675,20 +790,25 @@ fn network(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
             facts.can_disconnect,
             "共享网络写能力未开放（需后端授权）",
         );
-        controls.push(button_control(
-            &format!("network.disconnect.button.{}", connection.id),
-            &row_key,
-            &format!("断开 {}", connection.id),
-            gate(controller, &row_key, availability),
-            row_status(controller, &row_key),
-            merge_helper(
-                Some(format!(
-                    "当前状态 {}；影响整机共享接口",
-                    connection_state_label(connection.state.as_deref())
-                )),
-                row_feedback(controller, &row_key),
+        controls.result(
+            button_control(
+                &format!("network.disconnect.button.{}", connection.id),
+                &row_key,
+                &format!("断开 {}", connection.id),
+                gate(controller, &row_key, availability),
+                row_status(controller, &row_key),
+                merge_helper(
+                    Some(format!(
+                        "当前状态 {}；影响整机共享接口",
+                        connection_state_label(connection.state.as_deref())
+                    )),
+                    row_feedback(controller, &row_key),
+                ),
             ),
-        ));
+            controller,
+            &row_key,
+            "整机共享网络",
+        );
     }
     for profile in &facts.profiles {
         let row_key = format!("network.activate:{}", profile.id);
@@ -699,23 +819,28 @@ fn network(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
         } else {
             Availability::Enabled
         };
-        controls.push(button_control(
-            &format!("network.activate.button.{}", profile.id),
+        controls.result(
+            button_control(
+                &format!("network.activate.button.{}", profile.id),
+                &row_key,
+                &format!(
+                    "连接 {}",
+                    profile.name.clone().unwrap_or_else(|| profile.id.clone())
+                ),
+                gate(controller, &row_key, availability),
+                row_status(controller, &row_key),
+                merge_helper(
+                    Some(format!(
+                        "类型 {}；申请前核对整机影响",
+                        profile.connection_type.as_deref().unwrap_or("未读取")
+                    )),
+                    row_feedback(controller, &row_key),
+                ),
+            ),
+            controller,
             &row_key,
-            &format!(
-                "连接 {}",
-                profile.name.clone().unwrap_or_else(|| profile.id.clone())
-            ),
-            gate(controller, &row_key, availability),
-            row_status(controller, &row_key),
-            merge_helper(
-                Some(format!(
-                    "类型 {}；申请前核对整机影响",
-                    profile.connection_type.as_deref().unwrap_or("未读取")
-                )),
-                row_feedback(controller, &row_key),
-            ),
-        ));
+            "整机共享网络",
+        );
     }
 }
 
@@ -733,7 +858,7 @@ fn connection_state_label(state: Option<&str>) -> String {
 
 // -- 5. Sound --------------------------------------------------------------
 
-fn sound(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn sound(controller: &SettingsController, controls: &mut PageDraft) {
     controls.extend(domain_notice(controller, "audio", "声音"));
     let Some(state) = controller.domain("audio") else {
         return;
@@ -821,18 +946,23 @@ fn sound(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
             })
             .map(|(id, _)| id.clone())
             .or_else(|| actual.map(|node| node.id.clone()));
-        controls.push(selection_control(
-            &format!("sound.route.{direction}"),
-            &format!("sound.route:{direction}"),
-            &format!("{label}设备候选（选择只改草稿）"),
-            options,
-            selected.as_deref(),
-            gate(controller, &row_key, availability),
-            merge_helper(
-                Some("候选选择不提交；确认后显示目标与范围，再经 Services 回读".into()),
-                row_feedback(controller, &row_key),
+        controls.result(
+            selection_control(
+                &format!("sound.route.{direction}"),
+                &format!("sound.route:{direction}"),
+                &format!("{label}设备候选（选择只改草稿）"),
+                options,
+                selected.as_deref(),
+                gate(controller, &row_key, availability),
+                merge_helper(
+                    Some("候选选择不提交；确认后显示目标与范围，再经 Services 回读".into()),
+                    row_feedback(controller, &row_key),
+                ),
             ),
-        ));
+            controller,
+            &row_key,
+            "本席设备选择",
+        );
         let has_draft = controller
             .route_drafts
             .get(direction)
@@ -850,26 +980,36 @@ fn sound(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
         } else {
             Availability::Enabled
         };
-        controls.push(button_control(
-            &format!("sound.route.confirm.{}", direction),
-            &format!("sound.route.confirm:{direction}"),
-            &format!("确认{label}设备选择"),
-            gate(controller, &row_key, confirm_availability),
-            row_status(controller, &row_key),
-            row_feedback(controller, &row_key),
-        ));
-        controls.push(button_control(
-            &format!("sound.route.cancel.{}", direction),
-            &format!("sound.route.cancel:{direction}"),
-            "取消路由选择",
-            if has_draft {
-                Availability::Enabled
-            } else {
-                disabled("没有待确认的路由选择")
-            },
-            row_status(controller, &row_key),
-            row_feedback(controller, &row_key),
-        ));
+        controls.result(
+            button_control(
+                &format!("sound.route.confirm.{}", direction),
+                &format!("sound.route.confirm:{direction}"),
+                &format!("确认{label}设备选择"),
+                gate(controller, &row_key, confirm_availability),
+                row_status(controller, &row_key),
+                row_feedback(controller, &row_key),
+            ),
+            controller,
+            &row_key,
+            "本席设备选择",
+        );
+        controls.result(
+            button_control(
+                &format!("sound.route.cancel.{}", direction),
+                &format!("sound.route.cancel:{direction}"),
+                "取消路由选择",
+                if has_draft {
+                    Availability::Enabled
+                } else {
+                    disabled("没有待确认的路由选择")
+                },
+                row_status(controller, &row_key),
+                row_feedback(controller, &row_key),
+            ),
+            controller,
+            &row_key,
+            "不提交写入",
+        );
     }
 
     for node in &facts.nodes {
@@ -884,32 +1024,37 @@ fn sound(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
         } else {
             read_only("设备主音量写能力未开放（需后端授权）")
         };
-        controls.push(field_control(
-            &format!("sound.device.volume.{}", node.id),
-            action_id("sound.device.volume", &node.id).as_str(),
-            &format!(
-                "设备音量 · {}",
-                node.owner_application
-                    .clone()
-                    .unwrap_or_else(|| node.id.clone())
+        controls.result(
+            field_control(
+                &format!("sound.device.volume.{}", node.id),
+                action_id("sound.device.volume", &node.id).as_str(),
+                &format!(
+                    "设备音量 · {}",
+                    node.owner_application
+                        .clone()
+                        .unwrap_or_else(|| node.id.clone())
+                ),
+                Some("%"),
+                Some("共享设备 · 整机"),
+                node.volume_percent
+                    .map(|value| value.to_string())
+                    .as_deref(),
+                gate(controller, &row_key, availability),
+                merge_helper(
+                    node.mute.map(|mute| {
+                        if mute {
+                            "当前静音".into()
+                        } else {
+                            "当前未静音".into()
+                        }
+                    }),
+                    row_feedback(controller, &row_key),
+                ),
             ),
-            Some("%"),
-            Some("共享设备 · 整机"),
-            node.volume_percent
-                .map(|value| value.to_string())
-                .as_deref(),
-            gate(controller, &row_key, availability),
-            merge_helper(
-                node.mute.map(|mute| {
-                    if mute {
-                        "当前静音".into()
-                    } else {
-                        "当前未静音".into()
-                    }
-                }),
-                row_feedback(controller, &row_key),
-            ),
-        ));
+            controller,
+            &row_key,
+            "共享设备 · 整机",
+        );
     }
 
     let groups = facts.app_groups();
@@ -991,21 +1136,54 @@ fn sound(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
             )),
             row_feedback(controller, &group_key),
         );
-        controls.push(field_control(
-            &format!("sound.app.volume.{}", group.key),
-            action_id("sound.app.volume", &group.key).as_str(),
-            &format!(
-                "应用音量 · {}（PID {}，{} 条流）",
-                group.application,
-                group.owner_pid,
-                group.streams.len()
+        let group_control_id = format!("sound.app.volume.{}", group.key);
+        let group_scope = "仅此登录 · 整组应用音量";
+        let group_own_status = controller.row(&group_key).status;
+        let group_request = controller.row(&group_key).group_request;
+        let group_targets = controller.row(&group_key).group_targets;
+        // The whole-group badge folds only streams submitted by the same
+        // whole-group request, and keeps the target set captured at submit
+        // time. An independent stream write clears its tag, and revoking a
+        // failed stream's write capability must not shrink the folded set and
+        // upgrade the request to success (AC-37).
+        let group_covers_streams = group_request.as_ref().is_some_and(|request| {
+            !group_targets.is_empty()
+                && group_targets.iter().all(|stream_key| {
+                    controller.row(stream_key).group_request.as_ref() == Some(request)
+                })
+        });
+        let child_statuses: Vec<RowStatus> = if group_covers_streams {
+            group_targets
+                .iter()
+                .map(|stream_key| controller.row(stream_key).status)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let group_outcome = if matches!(group_own_status, RowStatus::Idle) {
+            let child_refs: Vec<&RowStatus> = child_statuses.iter().collect();
+            combined_row_outcome(&group_control_id, group_scope, &child_refs)
+        } else {
+            RowOutcome::from_status(&group_control_id, group_scope, &group_own_status)
+        };
+        controls.with_outcome(
+            field_control(
+                &group_control_id,
+                action_id("sound.app.volume", &group.key).as_str(),
+                &format!(
+                    "应用音量 · {}（PID {}，{} 条流）",
+                    group.application,
+                    group.owner_pid,
+                    group.streams.len()
+                ),
+                Some("%"),
+                Some(group_scope),
+                same_volume.map(|value| value.to_string()).as_deref(),
+                gate(controller, &group_key, group_availability),
+                group_helper,
             ),
-            Some("%"),
-            Some("仅此登录 · 整组应用音量"),
-            same_volume.map(|value| value.to_string()).as_deref(),
-            gate(controller, &group_key, group_availability),
-            group_helper,
-        ));
+            group_outcome,
+        );
         for stream in group.streams {
             let volume_key = format!("audio.stream.volume:{}", stream.id);
             let volume_writable = facts.stream_volume_writable(&stream);
@@ -1016,28 +1194,36 @@ fn sound(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
             } else {
                 read_only("本登录音频流写能力未开放")
             };
-            controls.push(field_control(
-                &format!("sound.stream.volume.{}", stream.id),
-                action_id("sound.stream.volume", &stream.id).as_str(),
-                &format!("{} · 流 {}", group.application, stream.id),
-                Some("%"),
-                Some("仅此登录 · 应用音量"),
-                stream
-                    .volume_percent
-                    .map(|value| value.to_string())
-                    .as_deref(),
-                gate(controller, &volume_key, volume_availability),
-                merge_helper(
-                    Some(format!(
-                        "PID {}；仅此登录 · 不修改设备主音量；实际值由 Services 回读",
-                        stream
-                            .owner_pid
-                            .map(|pid| pid.to_string())
-                            .unwrap_or_else(|| "未读取".into())
-                    )),
-                    row_feedback(controller, &volume_key),
+            controls.result(
+                field_control(
+                    &format!("sound.stream.volume.{}", stream.id),
+                    action_id("sound.stream.volume", &stream.id).as_str(),
+                    &format!("{} · 流 {}", group.application, stream.id),
+                    Some("%"),
+                    Some("仅此登录 · 应用音量"),
+                    stream
+                        .volume_percent
+                        .map(|value| value.to_string())
+                        .as_deref(),
+                    gate(controller, &volume_key, volume_availability),
+                    merge_helper(
+                        merge_helper(
+                            Some(format!(
+                                "PID {}；仅此登录 · 不修改设备主音量；实际值由 Services 回读",
+                                stream
+                                    .owner_pid
+                                    .map(|pid| pid.to_string())
+                                    .unwrap_or_else(|| "未读取".into())
+                            )),
+                            row_validation_hint(controller, &volume_key),
+                        ),
+                        row_feedback(controller, &volume_key),
+                    ),
                 ),
-            ));
+                controller,
+                &volume_key,
+                "仅此登录 · 应用音量",
+            );
             let mute_key = format!("audio.stream.mute:{}", stream.id);
             let mute_writable = facts.stream_mute_writable(&stream);
             let mute_availability = if stream.mute.is_none() {
@@ -1047,18 +1233,23 @@ fn sound(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
             } else {
                 read_only("本登录音频流写能力未开放")
             };
-            controls.push(switch_control(
-                &format!("sound.stream.mute.{}", stream.id),
-                action_id("sound.stream.mute", &stream.id).as_str(),
-                &format!("{} · 静音（流 {}）", group.application, stream.id),
-                stream.mute.unwrap_or(false),
-                gate(controller, &mute_key, mute_availability),
-                row_status(controller, &mute_key),
-                merge_helper(
-                    Some("仅此登录 · 逐流确认，部分失败不合并为同一值".into()),
-                    row_feedback(controller, &mute_key),
+            controls.result(
+                switch_control(
+                    &format!("sound.stream.mute.{}", stream.id),
+                    action_id("sound.stream.mute", &stream.id).as_str(),
+                    &format!("{} · 静音（流 {}）", group.application, stream.id),
+                    stream.mute.unwrap_or(false),
+                    gate(controller, &mute_key, mute_availability),
+                    row_status(controller, &mute_key),
+                    merge_helper(
+                        Some("仅此登录 · 逐流确认，部分失败不合并为同一值".into()),
+                        row_feedback(controller, &mute_key),
+                    ),
                 ),
-            ));
+                controller,
+                &mute_key,
+                "仅此登录 · 逐流静音",
+            );
         }
     }
     for stream in facts.unattributed_streams() {
@@ -1077,7 +1268,7 @@ fn sound(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
 
 // -- 6. Bluetooth ----------------------------------------------------------
 
-fn bluetooth(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn bluetooth(controller: &SettingsController, controls: &mut PageDraft) {
     controls.extend(domain_notice(controller, "bluetooth", "蓝牙"));
     let Some(state) = controller.domain("bluetooth") else {
         return;
@@ -1106,18 +1297,23 @@ fn bluetooth(controller: &SettingsController, controls: &mut Vec<ControlModel>) 
         } else {
             read_only("适配器写能力未开放（需后端授权）")
         };
-        controls.push(switch_control(
-            &format!("bluetooth.adapter.powered.{}", adapter.id),
-            &row_key,
-            &format!(
-                "适配器 {}",
-                adapter.name.clone().unwrap_or_else(|| adapter.id.clone())
+        controls.result(
+            switch_control(
+                &format!("bluetooth.adapter.powered.{}", adapter.id),
+                &row_key,
+                &format!(
+                    "适配器 {}",
+                    adapter.name.clone().unwrap_or_else(|| adapter.id.clone())
+                ),
+                adapter.powered.unwrap_or(false),
+                gate(controller, &row_key, availability),
+                row_status(controller, &row_key),
+                merge_helper(adapter.address.clone(), row_feedback(controller, &row_key)),
             ),
-            adapter.powered.unwrap_or(false),
-            gate(controller, &row_key, availability),
-            row_status(controller, &row_key),
-            merge_helper(adapter.address.clone(), row_feedback(controller, &row_key)),
-        ));
+            controller,
+            &row_key,
+            "整机适配器",
+        );
     }
     if facts.adapters.is_empty() {
         return;
@@ -1186,14 +1382,19 @@ fn bluetooth(controller: &SettingsController, controls: &mut Vec<ControlModel>) 
         } else {
             Availability::Enabled
         };
-        controls.push(button_control(
-            &format!("bluetooth.pair.button.{}", device.id),
+        controls.result(
+            button_control(
+                &format!("bluetooth.pair.button.{}", device.id),
+                &pair_key,
+                &format!("申请配对 {name}"),
+                gate(controller, &pair_key, pair_availability),
+                row_status(controller, &pair_key),
+                row_feedback(controller, &pair_key),
+            ),
+            controller,
             &pair_key,
-            &format!("申请配对 {name}"),
-            gate(controller, &pair_key, pair_availability),
-            row_status(controller, &pair_key),
-            row_feedback(controller, &pair_key),
-        ));
+            "不附带输入或音频权限",
+        );
         let unpair_key = format!("bluetooth.unpair:{}", device.id);
         let unpair_availability = if let Some(reason) = offline_reason(controller, "bluetooth") {
             disabled(reason)
@@ -1206,14 +1407,19 @@ fn bluetooth(controller: &SettingsController, controls: &mut Vec<ControlModel>) 
         } else {
             Availability::Enabled
         };
-        controls.push(button_control(
-            &format!("bluetooth.unpair.button.{}", device.id),
+        controls.result(
+            button_control(
+                &format!("bluetooth.unpair.button.{}", device.id),
+                &unpair_key,
+                &format!("解除配对 {name}"),
+                gate(controller, &unpair_key, unpair_availability),
+                row_status(controller, &unpair_key),
+                row_feedback(controller, &unpair_key),
+            ),
+            controller,
             &unpair_key,
-            &format!("解除配对 {name}"),
-            gate(controller, &unpair_key, unpair_availability),
-            row_status(controller, &unpair_key),
-            row_feedback(controller, &unpair_key),
-        ));
+            "保留其他设备与适配器",
+        );
         if let Some(challenge) = &device.challenge {
             let remaining = state.service_deadline_remaining_ns(challenge.expires_at_monotonic_ns);
             let expired = remaining == Some(0);
@@ -1246,39 +1452,49 @@ fn bluetooth(controller: &SettingsController, controls: &mut Vec<ControlModel>) 
             } else {
                 disabled("蓝牙挑战确认写能力未开放")
             };
-            controls.push(button_control(
-                &format!("bluetooth.challenge.confirm.{}", device.id),
-                &encode_challenge_action(
-                    &device.id,
-                    &device.generation,
-                    &challenge.challenge_id,
-                    "confirm",
+            controls.result(
+                button_control(
+                    &format!("bluetooth.challenge.confirm.{}", device.id),
+                    &encode_challenge_action(
+                        &device.id,
+                        &device.generation,
+                        &challenge.challenge_id,
+                        "confirm",
+                    ),
+                    "确认当前挑战",
+                    availability.clone(),
+                    row_status(controller, &challenge_key),
+                    row_feedback(controller, &challenge_key),
                 ),
-                "确认当前挑战",
-                availability.clone(),
-                row_status(controller, &challenge_key),
-                row_feedback(controller, &challenge_key),
-            ));
-            controls.push(button_control(
-                &format!("bluetooth.challenge.cancel.{}", device.id),
-                &encode_challenge_action(
-                    &device.id,
-                    &device.generation,
-                    &challenge.challenge_id,
-                    "cancel",
+                controller,
+                &challenge_key,
+                "仅本次授权",
+            );
+            controls.result(
+                button_control(
+                    &format!("bluetooth.challenge.cancel.{}", device.id),
+                    &encode_challenge_action(
+                        &device.id,
+                        &device.generation,
+                        &challenge.challenge_id,
+                        "cancel",
+                    ),
+                    "取消当前挑战",
+                    availability,
+                    row_status(controller, &challenge_key),
+                    row_feedback(controller, &challenge_key),
                 ),
-                "取消当前挑战",
-                availability,
-                row_status(controller, &challenge_key),
-                row_feedback(controller, &challenge_key),
-            ));
+                controller,
+                &challenge_key,
+                "不发送迟到确认",
+            );
         }
     }
 }
 
 // -- 7. Input and keyboard -------------------------------------------------
 
-fn input(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn input(controller: &SettingsController, controls: &mut PageDraft) {
     controls.push(message_control(
         "input.authority",
         "输入仲裁需 Seatloom 授权",
@@ -1296,22 +1512,27 @@ fn input(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
             } else {
                 read_only("localed 无写权限或授权路径未确认")
             };
-            controls.push(field_control(
-                "input.system_layout",
-                row_key,
-                "系统默认键盘（整机）",
-                None,
-                Some("整机 · 需授权"),
-                facts.layout.as_deref(),
-                gate(controller, row_key, availability),
-                merge_helper(
-                    facts
-                        .variant
-                        .clone()
-                        .map(|variant| format!("变体 {variant}")),
-                    row_feedback(controller, row_key),
+            controls.result(
+                field_control(
+                    "input.system_layout",
+                    row_key,
+                    "系统默认键盘（整机）",
+                    None,
+                    Some("整机 · 需授权"),
+                    facts.layout.as_deref(),
+                    gate(controller, row_key, availability),
+                    merge_helper(
+                        facts
+                            .variant
+                            .clone()
+                            .map(|variant| format!("变体 {variant}")),
+                        row_feedback(controller, row_key),
+                    ),
                 ),
-            ));
+                controller,
+                row_key,
+                "整机 · 需授权",
+            );
         }
     }
     controls.push(field_control(
@@ -1324,30 +1545,45 @@ fn input(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
         read_only("尚无 Seatloom 输入仲裁客户端；不显示未确认键图"),
         None,
     ));
-    controls.push(button_control(
-        "input.seat_layout.apply",
-        "input.layout",
-        "应用于本席",
-        disabled("尚无 Seatloom 输入仲裁客户端与授权路径"),
-        row_status(controller, "input.controls"),
-        row_feedback(controller, "input.controls"),
-    ));
-    controls.push(button_control(
-        "input.shortcuts",
-        "input.shortcut",
-        "修改快捷键",
-        disabled("尚无 Seatloom 输入仲裁客户端与授权路径"),
-        row_status(controller, "input.controls"),
-        row_feedback(controller, "input.controls"),
-    ));
-    controls.push(button_control(
-        "input.method",
-        "input.method",
-        "添加输入法",
-        disabled("尚无输入法服务客户端；不从 Settings 安装或代启"),
-        row_status(controller, "input.controls"),
-        row_feedback(controller, "input.controls"),
-    ));
+    controls.result(
+        button_control(
+            "input.seat_layout.apply",
+            "input.layout",
+            "应用于本席",
+            disabled("尚无 Seatloom 输入仲裁客户端与授权路径"),
+            row_status(controller, "input.controls"),
+            row_feedback(controller, "input.controls"),
+        ),
+        controller,
+        "input.controls",
+        "本席",
+    );
+    controls.result(
+        button_control(
+            "input.shortcuts",
+            "input.shortcut",
+            "修改快捷键",
+            disabled("尚无 Seatloom 输入仲裁客户端与授权路径"),
+            row_status(controller, "input.controls"),
+            row_feedback(controller, "input.controls"),
+        ),
+        controller,
+        "input.controls",
+        "本席桌面动作",
+    );
+    controls.result(
+        button_control(
+            "input.method",
+            "input.method",
+            "添加输入法",
+            disabled("尚无输入法服务客户端；不从 Settings 安装或代启"),
+            row_status(controller, "input.controls"),
+            row_feedback(controller, "input.controls"),
+        ),
+        controller,
+        "input.controls",
+        "本登录",
+    );
     controls.push(message_control(
         "input.devices.empty",
         "没有获准的输入设备",
@@ -1355,19 +1591,24 @@ fn input(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
         MessageSeverity::Info,
         None,
     ));
-    controls.push(button_control(
-        "input.device.preferences",
-        "input.device",
-        "调整设备偏好",
-        disabled("尚无 Seatloom 输入设备授权与回读路径"),
-        row_status(controller, "input.controls"),
-        row_feedback(controller, "input.controls"),
-    ));
+    controls.result(
+        button_control(
+            "input.device.preferences",
+            "input.device",
+            "调整设备偏好",
+            disabled("尚无 Seatloom 输入设备授权与回读路径"),
+            row_status(controller, "input.controls"),
+            row_feedback(controller, "input.controls"),
+        ),
+        controller,
+        "input.controls",
+        "本席获准输入设备",
+    );
 }
 
 // -- 8. Power and storage --------------------------------------------------
 
-fn power_storage(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn power_storage(controller: &SettingsController, controls: &mut PageDraft) {
     controls.extend(domain_notice(controller, "upower", "供电与电池"));
     if let Some(state) = controller.domain("upower") {
         if state.is_online() {
@@ -1421,26 +1662,36 @@ fn power_storage(controller: &SettingsController, controls: &mut Vec<ControlMode
         }
     }
 
-    controls.push(field_control(
-        "power.timeout.screen_blank",
-        "power.timeout:screen_blank",
-        "本席屏幕熄灭超时",
-        None,
-        Some("本席 · Seatloom"),
-        None,
-        disabled("尚无 Seatloom 熄屏策略客户端与授权路径"),
-        row_feedback(controller, "power.screen_blank"),
-    ));
-    controls.push(field_control(
-        "power.timeout.idle_suspend",
-        "power.timeout:idle_suspend",
-        "整机空闲挂起超时",
-        None,
-        Some("整机 · 会影响所有登录"),
-        None,
-        disabled("尚无整机挂起策略与授权路径"),
-        row_feedback(controller, "power.idle_suspend"),
-    ));
+    controls.result(
+        field_control(
+            "power.timeout.screen_blank",
+            "power.timeout:screen_blank",
+            "本席屏幕熄灭超时",
+            None,
+            Some("本席 · Seatloom"),
+            None,
+            disabled("尚无 Seatloom 熄屏策略客户端与授权路径"),
+            row_feedback(controller, "power.screen_blank"),
+        ),
+        controller,
+        "power.screen_blank",
+        "本席 · Seatloom",
+    );
+    controls.result(
+        field_control(
+            "power.timeout.idle_suspend",
+            "power.timeout:idle_suspend",
+            "整机空闲挂起超时",
+            None,
+            Some("整机 · 会影响所有登录"),
+            None,
+            disabled("尚无整机挂起策略与授权路径"),
+            row_feedback(controller, "power.idle_suspend"),
+        ),
+        controller,
+        "power.idle_suspend",
+        "整机 · 会影响所有登录",
+    );
 
     controls.extend(domain_notice(controller, "power_profile", "节能档位"));
     if let Some(state) = controller.domain("power_profile") {
@@ -1457,18 +1708,23 @@ fn power_storage(controller: &SettingsController, controls: &mut Vec<ControlMode
                 } else {
                     read_only("Services 未提供档位切换路径；只显示系统实际档位")
                 };
-                controls.push(selection_control(
-                    "power.profile",
-                    "power.profile",
-                    "节能档位（整机）",
-                    options,
-                    facts.current.as_deref(),
-                    gate(controller, "power.profile", availability),
-                    merge_helper(
-                        Some("切换后须有相符的新读值才显示实际档位".into()),
-                        row_feedback(controller, "power.profile"),
+                controls.result(
+                    selection_control(
+                        "power.profile",
+                        "power.profile",
+                        "节能档位（整机）",
+                        options,
+                        facts.current.as_deref(),
+                        gate(controller, "power.profile", availability),
+                        merge_helper(
+                            Some("切换后须有相符的新读值才显示实际档位".into()),
+                            row_feedback(controller, "power.profile"),
+                        ),
                     ),
-                ));
+                    controller,
+                    "power.profile",
+                    "整机 · 节能档位",
+                );
             }
         }
     }
@@ -1497,20 +1753,25 @@ fn power_storage(controller: &SettingsController, controls: &mut Vec<ControlMode
                         .join("、")
                 ))
             };
-            controls.push(button_control(
-                "power.suspend",
-                "power.suspend",
-                "申请挂起整机",
-                gate(controller, "power.suspend", availability),
-                row_status(controller, "power.suspend"),
-                merge_helper(
-                    Some(
-                        "会影响所有席与远程登录；先显示目标/范围/授权确认，取消不提交；只受理不报已挂起"
-                            .into(),
+            controls.result(
+                button_control(
+                    "power.suspend",
+                    "power.suspend",
+                    "申请挂起整机",
+                    gate(controller, "power.suspend", availability),
+                    row_status(controller, "power.suspend"),
+                    merge_helper(
+                        Some(
+                            "会影响所有席与远程登录；先显示目标/范围/授权确认，取消不提交；只受理不报已挂起"
+                                .into(),
+                        ),
+                        inhibitor_note.or_else(|| row_feedback(controller, "power.suspend")),
                     ),
-                    inhibitor_note.or_else(|| row_feedback(controller, "power.suspend")),
                 ),
-            ));
+                controller,
+                "power.suspend",
+                "影响所有席与远程登录",
+            );
         }
     }
 
@@ -1560,14 +1821,19 @@ fn power_storage(controller: &SettingsController, controls: &mut Vec<ControlMode
                     facts.can_mount && block.write_capable,
                     "卷挂载写能力未开放（需后端授权）",
                 );
-                controls.push(button_control(
-                    &format!("volume.mount.button.{}", block.id),
+                controls.result(
+                    button_control(
+                        &format!("volume.mount.button.{}", block.id),
+                        &mount_key,
+                        &format!("挂载 {label}"),
+                        gate(controller, &mount_key, mount_availability),
+                        row_status(controller, &mount_key),
+                        row_feedback(controller, &mount_key),
+                    ),
+                    controller,
                     &mount_key,
-                    &format!("挂载 {label}"),
-                    gate(controller, &mount_key, mount_availability),
-                    row_status(controller, &mount_key),
-                    row_feedback(controller, &mount_key),
-                ));
+                    "整机存储",
+                );
                 let unmount_key = format!("volume.unmount:{}", block.id);
                 let unmount_availability = availability_for_write(
                     controller,
@@ -1575,14 +1841,19 @@ fn power_storage(controller: &SettingsController, controls: &mut Vec<ControlMode
                     facts.can_unmount && block.unmount_capable,
                     "卷卸载写能力未开放（需后端授权）",
                 );
-                controls.push(button_control(
-                    &format!("volume.unmount.button.{}", block.id),
+                controls.result(
+                    button_control(
+                        &format!("volume.unmount.button.{}", block.id),
+                        &unmount_key,
+                        &format!("卸载 {label}"),
+                        gate(controller, &unmount_key, unmount_availability),
+                        row_status(controller, &unmount_key),
+                        row_feedback(controller, &unmount_key),
+                    ),
+                    controller,
                     &unmount_key,
-                    &format!("卸载 {label}"),
-                    gate(controller, &unmount_key, unmount_availability),
-                    row_status(controller, &unmount_key),
-                    row_feedback(controller, &unmount_key),
-                ));
+                    "整机存储",
+                );
             }
         }
     }
@@ -1607,7 +1878,7 @@ fn profile_label(profile: &str) -> String {
 
 // -- 9. Appearance ---------------------------------------------------------
 
-fn appearance(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn appearance(controller: &SettingsController, controls: &mut PageDraft) {
     controls.push(message_control(
         "appearance.preview",
         "预览只改样例，不写系统设置",
@@ -1699,22 +1970,32 @@ fn appearance(controller: &SettingsController, controls: &mut Vec<ControlModel>)
         Some("仅样例，不改当前登录或桌面"),
         sample.fallback_reason.clone(),
     ));
-    controls.push(button_control(
+    controls.result(
+        button_control(
+            "appearance.save.login",
+            "appearance.save:login",
+            "保存为仅此登录",
+            login_scope_availability(controller),
+            row_status(controller, "appearance.save.login"),
+            row_feedback(controller, "appearance.save.login"),
+        ),
+        controller,
         "appearance.save.login",
-        "appearance.save:login",
-        "保存为仅此登录",
-        login_scope_availability(controller),
-        row_status(controller, "appearance.save"),
-        row_feedback(controller, "appearance.save"),
-    ));
-    controls.push(button_control(
+        "仅此登录",
+    );
+    controls.result(
+        button_control(
+            "appearance.save.default",
+            "appearance.save:default",
+            "保存为以后登录的默认",
+            Availability::Enabled,
+            row_status(controller, "appearance.save.default"),
+            row_feedback(controller, "appearance.save.default"),
+        ),
+        controller,
         "appearance.save.default",
-        "appearance.save:default",
-        "保存为以后登录的默认",
-        Availability::Enabled,
-        row_status(controller, "appearance.save"),
-        row_feedback(controller, "appearance.save"),
-    ));
+        "以后登录的默认",
+    );
     controls.push(read_field(
         "appearance.effective.theme",
         "本登录生效主题",
@@ -1745,7 +2026,7 @@ fn appearance(controller: &SettingsController, controls: &mut Vec<ControlModel>)
 
 // -- 10. Notifications and privacy -----------------------------------------
 
-fn notifications_privacy(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn notifications_privacy(controller: &SettingsController, controls: &mut PageDraft) {
     controls.push(message_control(
         "dnd.scope.note",
         "勿扰计划由 Settings 与 Shell 共用",
@@ -1819,8 +2100,8 @@ fn notifications_privacy(controller: &SettingsController, controls: &mut Vec<Con
         "启用每周勿扰计划",
         controller.dnd.enabled,
         Availability::Enabled,
-        row_status(controller, "dnd.save"),
-        row_feedback(controller, "dnd.save"),
+        BusinessStatus::Idle,
+        None,
     ));
     for weekday in 1..=7u8 {
         controls.push(switch_control(
@@ -1829,7 +2110,7 @@ fn notifications_privacy(controller: &SettingsController, controls: &mut Vec<Con
             weekday_label(weekday),
             controller.dnd.weekdays.contains(&weekday),
             Availability::Enabled,
-            row_status(controller, "dnd.save"),
+            BusinessStatus::Idle,
             if controller.dnd.enabled && controller.dnd.weekdays.is_empty() {
                 Some("启用时至少选择一个起始星期".into())
             } else {
@@ -1857,66 +2138,101 @@ fn notifications_privacy(controller: &SettingsController, controls: &mut Vec<Con
         Availability::Enabled,
         controller.dnd.validation_error.clone(),
     ));
-    controls.push(button_control(
+    controls.result(
+        button_control(
+            "dnd.save.login",
+            "notifications.dnd.save:login",
+            "保存计划（仅此登录）",
+            login_scope_availability(controller),
+            row_status(controller, "dnd.save.login"),
+            row_feedback(controller, "dnd.save.login"),
+        ),
+        controller,
         "dnd.save.login",
-        "notifications.dnd.save:login",
-        "保存计划（仅此登录）",
-        login_scope_availability(controller),
-        row_status(controller, "dnd.save"),
-        row_feedback(controller, "dnd.save"),
-    ));
-    controls.push(button_control(
+        "仅此登录",
+    );
+    controls.result(
+        button_control(
+            "dnd.save.default",
+            "notifications.dnd.save:default",
+            "保存计划（以后登录的默认）",
+            Availability::Enabled,
+            row_status(controller, "dnd.save.default"),
+            row_feedback(controller, "dnd.save.default"),
+        ),
+        controller,
         "dnd.save.default",
-        "notifications.dnd.save:default",
-        "保存计划（以后登录的默认）",
-        Availability::Enabled,
-        row_status(controller, "dnd.save"),
-        row_feedback(controller, "dnd.save"),
-    ));
-    controls.push(button_control(
+        "以后登录的默认",
+    );
+    controls.cleared(
+        button_control(
+            "dnd.clear.login",
+            "notifications.dnd.clear:login",
+            "清除计划（仅此登录）",
+            login_scope_availability(controller),
+            row_status(controller, "dnd.clear.login"),
+            row_feedback(controller, "dnd.clear.login"),
+        ),
+        controller,
         "dnd.clear.login",
-        "notifications.dnd.clear:login",
-        "清除计划（仅此登录）",
-        login_scope_availability(controller),
-        row_status(controller, "dnd.save"),
-        row_feedback(controller, "dnd.save"),
-    ));
-    controls.push(button_control(
+        "仅此登录",
+    );
+    controls.cleared(
+        button_control(
+            "dnd.clear.default",
+            "notifications.dnd.clear:default",
+            "清除计划（以后登录的默认）",
+            Availability::Enabled,
+            row_status(controller, "dnd.clear.default"),
+            row_feedback(controller, "dnd.clear.default"),
+        ),
+        controller,
         "dnd.clear.default",
-        "notifications.dnd.clear:default",
-        "清除计划（以后登录的默认）",
-        Availability::Enabled,
-        row_status(controller, "dnd.save"),
-        row_feedback(controller, "dnd.save"),
-    ));
-    controls.push(switch_control(
+        "以后登录的默认",
+    );
+    controls.result(
+        switch_control(
+            "dnd.manual",
+            "notifications.dnd.manual",
+            "手动勿扰（由 Shell 确认）",
+            false,
+            disabled("手动勿扰需由 Shell 确认；Settings 不保存手动状态"),
+            row_status(controller, "dnd.manual"),
+            row_feedback(controller, "dnd.manual"),
+        ),
+        controller,
         "dnd.manual",
-        "notifications.dnd.manual",
-        "手动勿扰（由 Shell 确认）",
-        false,
-        disabled("手动勿扰需由 Shell 确认；Settings 不保存手动状态"),
-        row_status(controller, "dnd.manual"),
-        row_feedback(controller, "dnd.manual"),
-    ));
+        "由 Shell 确认",
+    );
 
-    controls.push(field_control(
+    controls.result(
+        field_control(
+            "notifications.lock_timeout",
+            "notifications.lock_timeout",
+            "自动锁屏超时",
+            None,
+            Some("本席 · Seatloom"),
+            None,
+            disabled("尚无 Seatloom 锁屏策略客户端；熄屏不等于锁屏"),
+            row_feedback(controller, "notifications.lock_timeout"),
+        ),
+        controller,
         "notifications.lock_timeout",
-        "notifications.lock_timeout",
-        "自动锁屏超时",
-        None,
-        Some("本席 · Seatloom"),
-        None,
-        disabled("尚无 Seatloom 锁屏策略客户端；熄屏不等于锁屏"),
-        row_feedback(controller, "notifications.lock_timeout"),
-    ));
-    controls.push(button_control(
+        "本席 · Seatloom",
+    );
+    controls.result(
+        button_control(
+            "notifications.clear_history",
+            "notifications.clear_history",
+            "清理最近文件历史",
+            disabled("尚无 Files 历史客户端；不删除实际文件或回收站内容"),
+            row_status(controller, "notifications.clear_history"),
+            row_feedback(controller, "notifications.clear_history"),
+        ),
+        controller,
         "notifications.clear_history",
-        "notifications.clear_history",
-        "清理最近文件历史",
-        disabled("尚无 Files 历史客户端；不删除实际文件或回收站内容"),
-        row_status(controller, "notifications.clear_history"),
-        row_feedback(controller, "notifications.clear_history"),
-    ));
+        "不删除实际文件或回收站内容",
+    );
     controls.push(message_control(
         "notifications.banners.unavailable",
         "应用横幅列表不可用",
@@ -1988,7 +2304,7 @@ fn saved_dnd_plan_text(controller: &SettingsController, scope: crate::model::Sav
 
 // -- 11. Default apps ------------------------------------------------------
 
-fn default_apps(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn default_apps(controller: &SettingsController, controls: &mut PageDraft) {
     controls.push(message_control(
         "defaults.authority",
         "尚无正式默认应用解析客户端",
@@ -2004,24 +2320,29 @@ fn default_apps(controller: &SettingsController, controls: &mut Vec<ControlModel
         ("image", "图片", "已识别图片类型"),
     ] {
         let row_key = format!("defaults.{category}");
-        controls.push(selection_control(
-            &format!("defaults.{category}"),
-            &format!("defaults.select:{category}"),
-            &format!("{title}（{covers}）"),
-            Vec::new(),
-            None,
-            disabled("尚无正式默认应用解析客户端；没有候选时不代选新应用"),
-            merge_helper(
-                Some("只改变当前用户对应关联".into()),
-                row_feedback(controller, &row_key),
+        controls.result(
+            selection_control(
+                &format!("defaults.{category}"),
+                &format!("defaults.select:{category}"),
+                &format!("{title}（{covers}）"),
+                Vec::new(),
+                None,
+                disabled("尚无正式默认应用解析客户端；没有候选时不代选新应用"),
+                merge_helper(
+                    Some("只改变当前用户对应关联".into()),
+                    row_feedback(controller, &row_key),
+                ),
             ),
-        ));
+            controller,
+            &row_key,
+            "只改变当前用户对应关联",
+        );
     }
 }
 
 // -- 12. Remote desktop ----------------------------------------------------
 
-fn remote_desktop(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn remote_desktop(controller: &SettingsController, controls: &mut PageDraft) {
     controls.push(message_control(
         "remote.authority",
         "尚无 luwe-remote 策略客户端",
@@ -2033,21 +2354,26 @@ fn remote_desktop(controller: &SettingsController, controls: &mut Vec<ControlMod
         ("remote_login", "允许远程登录"),
         ("remote_share", "允许远程共享"),
     ] {
-        controls.push(switch_control(
-            &format!("remote.{key}"),
-            &format!("remote.policy:{key}"),
-            label,
-            false,
-            disabled("尚无 luwe-remote 策略客户端与授权路径"),
-            row_status(controller, "remote.policy"),
-            row_feedback(controller, "remote.policy"),
-        ));
+        controls.result(
+            switch_control(
+                &format!("remote.{key}"),
+                &format!("remote.policy:{key}"),
+                label,
+                false,
+                disabled("尚无 luwe-remote 策略客户端与授权路径"),
+                row_status(controller, "remote.policy"),
+                row_feedback(controller, "remote.policy"),
+            ),
+            controller,
+            "remote.policy",
+            "远程策略",
+        );
     }
 }
 
 // -- 13. Language and time -------------------------------------------------
 
-fn language_time(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn language_time(controller: &SettingsController, controls: &mut PageDraft) {
     controls.push(message_control(
         "language.scope.note",
         "个人区域偏好不写入整机",
@@ -2137,22 +2463,32 @@ fn language_time(controller: &SettingsController, controls: &mut Vec<ControlMode
         Some("预览"),
         sample_helper,
     ));
-    controls.push(button_control(
+    controls.result(
+        button_control(
+            "language.save.login",
+            "language.save:login",
+            "保存为仅此登录",
+            login_scope_availability(controller),
+            row_status(controller, "language.save.login"),
+            row_feedback(controller, "language.save.login"),
+        ),
+        controller,
         "language.save.login",
-        "language.save:login",
-        "保存为仅此登录",
-        login_scope_availability(controller),
-        row_status(controller, "language.save"),
-        row_feedback(controller, "language.save"),
-    ));
-    controls.push(button_control(
+        "仅此登录",
+    );
+    controls.result(
+        button_control(
+            "language.save.default",
+            "language.save:default",
+            "保存为以后登录的默认",
+            Availability::Enabled,
+            row_status(controller, "language.save.default"),
+            row_feedback(controller, "language.save.default"),
+        ),
+        controller,
         "language.save.default",
-        "language.save:default",
-        "保存为以后登录的默认",
-        Availability::Enabled,
-        row_status(controller, "language.save"),
-        row_feedback(controller, "language.save"),
-    ));
+        "以后登录的默认",
+    );
 
     controls.push(read_field(
         "language.effective.login",
@@ -2205,21 +2541,26 @@ fn language_time(controller: &SettingsController, controls: &mut Vec<ControlMode
             } else {
                 read_only("timedated 无写权限或授权路径未确认")
             };
-            controls.push(field_control(
-                "language.system_time_zone",
-                "system.timezone",
-                "系统时区（整机）",
-                None,
-                Some("整机 · timedated"),
-                facts.timezone.as_deref(),
-                gate(controller, "system.timezone", availability),
-                merge_helper(
-                    facts
-                        .ntp
-                        .map(|ntp| format!("NTP {}", if ntp { "开启" } else { "关闭" })),
-                    row_feedback(controller, "system.timezone"),
+            controls.result(
+                field_control(
+                    "language.system_time_zone",
+                    "system.timezone",
+                    "系统时区（整机）",
+                    None,
+                    Some("整机 · timedated"),
+                    facts.timezone.as_deref(),
+                    gate(controller, "system.timezone", availability),
+                    merge_helper(
+                        facts
+                            .ntp
+                            .map(|ntp| format!("NTP {}", if ntp { "开启" } else { "关闭" })),
+                        row_feedback(controller, "system.timezone"),
+                    ),
                 ),
-            ));
+                controller,
+                "system.timezone",
+                "整机 · timedated",
+            );
         }
     }
     controls.extend(domain_notice(controller, "keyboard_layout", "系统默认键盘"));
@@ -2231,22 +2572,27 @@ fn language_time(controller: &SettingsController, controls: &mut Vec<ControlMode
             } else {
                 read_only("localed 无写权限或授权路径未确认")
             };
-            controls.push(field_control(
-                "language.system_layout",
-                "system.layout",
-                "系统默认键盘（整机）",
-                None,
-                Some("整机 · localed"),
-                facts.layout.as_deref(),
-                gate(controller, "system.layout", availability),
-                merge_helper(
-                    facts
-                        .variant
-                        .clone()
-                        .map(|variant| format!("变体 {variant}")),
-                    row_feedback(controller, "system.layout"),
+            controls.result(
+                field_control(
+                    "language.system_layout",
+                    "system.layout",
+                    "系统默认键盘（整机）",
+                    None,
+                    Some("整机 · localed"),
+                    facts.layout.as_deref(),
+                    gate(controller, "system.layout", availability),
+                    merge_helper(
+                        facts
+                            .variant
+                            .clone()
+                            .map(|variant| format!("变体 {variant}")),
+                        row_feedback(controller, "system.layout"),
+                    ),
                 ),
-            ));
+                controller,
+                "system.layout",
+                "整机 · localed",
+            );
         }
     }
 }
@@ -2255,7 +2601,7 @@ const SAMPLE_INSTANT: &str = crate::controller::SAMPLE_INSTANT;
 
 // -- 14. Accessibility -----------------------------------------------------
 
-fn accessibility(controller: &SettingsController, controls: &mut Vec<ControlModel>) {
+fn accessibility(controller: &SettingsController, controls: &mut PageDraft) {
     let sample = controller.sample_preview();
     controls.push(read_field(
         "accessibility.sample",
@@ -2301,28 +2647,40 @@ fn accessibility(controller: &SettingsController, controls: &mut Vec<ControlMode
             label,
             preview,
             Availability::Enabled,
-            row_status(controller, &format!("accessibility.{key}.login")),
+            BusinessStatus::Idle,
             Some(format!(
                 "预览{}；本登录生效 {effective_text}；保存范围另行选择",
                 if preview { "开启" } else { "关闭" },
             )),
         ));
-        controls.push(button_control(
-            &format!("accessibility.apply.{key}.login"),
-            &format!("accessibility.apply:{key}|login"),
-            &format!("应用{label}（仅此登录）"),
-            login_scope_availability(controller),
-            row_status(controller, &format!("accessibility.{key}.login")),
-            row_feedback(controller, &format!("accessibility.{key}.login")),
-        ));
-        controls.push(button_control(
-            &format!("accessibility.apply.{key}.default"),
-            &format!("accessibility.apply:{key}|default"),
-            &format!("应用{label}（以后登录的默认）"),
-            Availability::Enabled,
-            row_status(controller, &format!("accessibility.{key}.default")),
-            row_feedback(controller, &format!("accessibility.{key}.default")),
-        ));
+        let login_key = format!("accessibility.{key}.login");
+        controls.result(
+            button_control(
+                &format!("accessibility.apply.{key}.login"),
+                &format!("accessibility.apply:{key}|login"),
+                &format!("应用{label}（仅此登录）"),
+                login_scope_availability(controller),
+                row_status(controller, &login_key),
+                row_feedback(controller, &login_key),
+            ),
+            controller,
+            &login_key,
+            "仅此登录",
+        );
+        let default_key = format!("accessibility.{key}.default");
+        controls.result(
+            button_control(
+                &format!("accessibility.apply.{key}.default"),
+                &format!("accessibility.apply:{key}|default"),
+                &format!("应用{label}（以后登录的默认）"),
+                Availability::Enabled,
+                row_status(controller, &default_key),
+                row_feedback(controller, &default_key),
+            ),
+            controller,
+            &default_key,
+            "以后登录的默认",
+        );
     }
     controls.push(message_control(
         "accessibility.capabilities",

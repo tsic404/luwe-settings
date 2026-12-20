@@ -7,6 +7,7 @@ pub mod locale;
 pub mod model;
 pub mod pages;
 pub mod preferences;
+pub mod presentation;
 pub mod services;
 
 #[cfg(test)]

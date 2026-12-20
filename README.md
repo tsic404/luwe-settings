@@ -72,6 +72,10 @@ The authoritative behavior is the design in the project design repository
 - `src/pages.rs` — host-owned page skeletons for all 14 categories, using only
   merged `luwe-sdk-controls` model types. Pages without a formal client or
   authorization path keep readable facts and disable writes with a reason.
+- `src/presentation.rs` — host-side setting-group assignment and row-state
+  classification; it keeps SDK controls unchanged while defining titled cards,
+  row scope/value/action composition and distinct disabled, read-only, waiting,
+  rejected, partial, failed and success states.
 - `src/main.rs` — GTK 4 window, responsive host around the shared SDK
   controls, category navigation and search, and headless `--self-check` /
   `--version` modes.
@@ -80,7 +84,7 @@ The authoritative behavior is the design in the project design repository
 
 ```sh
 cargo build
-cargo test
+cargo test            # GTK row tests need a display; use `xvfb-run -a cargo test` on headless hosts
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo run -- --self-check
@@ -89,8 +93,8 @@ cargo run -- --narrow  # 360 × 620 narrow window
 ```
 
 The `Makefile` exposes the same entry points (`make check`, `make run`).
-CI runs formatting, clippy, tests, build and `--self-check` on Ubuntu with
-GTK 4 development headers.
+CI runs formatting, clippy, tests (under Xvfb), build and `--self-check` on
+Ubuntu with GTK 4 development headers.
 
 ## Install and launcher entry
 

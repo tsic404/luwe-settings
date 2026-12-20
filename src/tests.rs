@@ -1,10 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use luwe_sdk_controls::{
-    ActionId, Availability, BusinessStatus, ControlModel, Theme, UserEvent, UserEventKind,
+    ActionId, Availability, BusinessStatus, ControlModel, MessageSeverity, Theme, UserEvent,
+    UserEventKind,
 };
 use serde_json::{json, Value as Json};
 
@@ -19,11 +20,16 @@ use crate::display::{
 };
 use crate::dnd::{effective_reason, DndError, DndPlan, DndReason};
 use crate::locale::{RegionalError, RegionalFormatter, RegionalSample, RegionalSettings};
-use crate::model::{ActionResult, ActionSubmission, Health, PageId, RowStatus, SaveScope};
+use crate::model::{
+    button_control, combined_row_outcome, disabled, field_control, message_control, read_only,
+    selection_control, selection_option, switch_control, ActionResult, ActionSubmission, Health,
+    PageId, RowOutcome, RowOutcomeKind, RowStatus, SaveScope,
+};
 use crate::preferences::{
     keys, validate_preference, FileStore, MemoryStore, PreferenceStore, SettingsPreferences,
     StoreError, UnavailableStore,
 };
+use crate::presentation::{self, RowLayout, RowVisualState};
 use crate::services::fake::{domain_state, resource, snapshot_map, FakeServices};
 use crate::services::wire::{
     AccountFacts, AudioFacts, BluetoothFacts, NetworkFacts, PowerFacts, PowerProfileFacts,
@@ -661,7 +667,7 @@ fn regional_preview_and_scoped_defaults() {
     a.save_regional(SaveScope::LoginOnly);
     assert_eq!(a.preferences.revision(SaveScope::LoginOnly), 2);
     assert_eq!(a.preferences.revision(SaveScope::Default), 1);
-    let language_saved = a.row("language.save");
+    let language_saved = a.row("language.save.login");
     assert!(matches!(
         &language_saved.status,
         RowStatus::Saved { value } if value.contains("仅此登录")
@@ -694,7 +700,7 @@ fn regional_preview_and_scoped_defaults() {
     reopened_a.edit_regional("time_zone", "Europe/Berlin");
     reopened_a.save_regional(SaveScope::Default);
     assert_eq!(reopened_a.preferences.revision(SaveScope::Default), 2);
-    let default_language_saved = reopened_a.row("language.save");
+    let default_language_saved = reopened_a.row("language.save.default");
     assert!(matches!(
         &default_language_saved.status,
         RowStatus::Saved { value } if value.contains("以后登录的默认")
@@ -745,7 +751,7 @@ fn regional_preview_and_scoped_defaults() {
     a.save_regional(SaveScope::LoginOnly);
     assert_eq!(a.preferences.revision(SaveScope::LoginOnly), 2);
     assert!(matches!(
-        a.row("language.save").status,
+        a.row("language.save.login").status,
         RowStatus::Failed { ref code, .. } if code == "invalid_field"
     ));
 
@@ -757,7 +763,7 @@ fn regional_preview_and_scoped_defaults() {
         revision_before
     );
     assert!(matches!(
-        a.row("language.save").status,
+        a.row("language.save.login").status,
         RowStatus::Failed { ref code, .. } if code == "stale_revision"
     ));
 
@@ -872,7 +878,7 @@ fn dnd_plan_validation_persistence_and_shell_readback() {
     );
     assert_eq!(controller.preferences.revision(SaveScope::LoginOnly), 2);
     assert_eq!(controller.preferences.revision(SaveScope::Default), 1);
-    let dnd_saved = controller.row("dnd.save");
+    let dnd_saved = controller.row("dnd.save.login");
     assert!(matches!(
         &dnd_saved.status,
         RowStatus::Saved { value } if value.contains("仅此登录")
@@ -937,7 +943,7 @@ fn dnd_plan_validation_persistence_and_shell_readback() {
     controller.save_dnd(SaveScope::LoginOnly);
     assert_eq!(controller.preferences.revision(SaveScope::LoginOnly), 3);
     assert!(matches!(
-        controller.row("dnd.save").status,
+        controller.row("dnd.save.login").status,
         RowStatus::Failed { ref code, .. } if code == "invalid_field"
     ));
 
@@ -959,7 +965,7 @@ fn dnd_plan_validation_persistence_and_shell_readback() {
         Some(Json::Null)
     );
     assert!(matches!(
-        &controller.row("dnd.save").status,
+        &controller.row("dnd.clear.login").status,
         RowStatus::Saved { value } if value.contains("已清除计划")
     ));
     assert_eq!(
@@ -1000,7 +1006,7 @@ fn dnd_plan_validation_persistence_and_shell_readback() {
     controller.save_dnd_with_revision(SaveScope::Default, Some(1));
     assert_eq!(controller.preferences.revision(SaveScope::Default), 2);
     assert!(matches!(
-        controller.row("dnd.save").status,
+        controller.row("dnd.save.default").status,
         RowStatus::Failed { ref code, .. } if code == "stale_revision"
     ));
 
@@ -3327,7 +3333,7 @@ fn appearance_preview_wallpaper_and_login_scope() {
     assert_eq!(controller.preferences.revision(SaveScope::Default), 1);
     assert_eq!(controller.preferences.revision(SaveScope::LoginOnly), 0);
     assert!(matches!(
-        &controller.row("appearance.save").status,
+        &controller.row("appearance.save.default").status,
         RowStatus::Saved { value } if value.contains("以后登录的默认")
     ));
     assert_eq!(controller.display_tokens().theme, Theme::Light);
@@ -3348,7 +3354,7 @@ fn appearance_preview_wallpaper_and_login_scope() {
     controller.save_appearance(SaveScope::LoginOnly);
     assert_eq!(controller.preferences.revision(SaveScope::LoginOnly), 1);
     assert!(matches!(
-        &controller.row("appearance.save").status,
+        &controller.row("appearance.save.login").status,
         RowStatus::Saved { value } if value.contains("仅此登录")
     ));
     assert_eq!(controller.display_tokens().theme, Theme::Dark);
@@ -3363,7 +3369,7 @@ fn appearance_preview_wallpaper_and_login_scope() {
     controller.save_appearance(SaveScope::LoginOnly);
     assert_eq!(controller.preferences.revision(SaveScope::LoginOnly), 1);
     assert!(matches!(
-        controller.row("appearance.save").status,
+        controller.row("appearance.save.login").status,
         RowStatus::Failed { ref code, .. } if code == "invalid_field"
     ));
 
@@ -3399,7 +3405,7 @@ fn appearance_preview_wallpaper_and_login_scope() {
     controller.save_appearance(SaveScope::LoginOnly);
     assert_eq!(controller.preferences.revision(SaveScope::LoginOnly), 2);
     assert!(matches!(
-        controller.row("appearance.save").status,
+        controller.row("appearance.save.login").status,
         RowStatus::Failed { ref code, .. } if code == "invalid_field"
     ));
 
@@ -4627,4 +4633,1450 @@ fn controller_notice_and_reload_failure_are_reported() {
             ControlModel::MessageBar(bar) if bar.status_title == "后台服务不可用"
         )
     }));
+}
+
+#[test]
+fn pages_group_controls_into_titled_cards_without_losing_order() {
+    let mut controller = controller_with_services(Box::new(OfflineServices::new("grouping-test")));
+    for page in PageId::ALL {
+        controller.open_page(page);
+        let view = controller.render_current();
+        let sections = presentation::page_sections(view.page, &view.controls);
+        let mut keys = BTreeSet::new();
+        let mut row_ids = Vec::new();
+        for group in &sections.groups {
+            assert!(!group.title.trim().is_empty(), "{}", page.id());
+            assert!(!group.rows.is_empty(), "{}", page.id());
+            assert!(
+                keys.insert(group.key.clone()),
+                "duplicate group key {} on {}",
+                group.key,
+                page.id()
+            );
+            for row in &group.rows {
+                if row.layout == RowLayout::SplitAction {
+                    let title = row.title.as_deref().unwrap_or("").trim();
+                    let scope = row.scope.as_deref().unwrap_or("").trim();
+                    assert!(!title.is_empty(), "{}", row.control_id);
+                    assert!(!scope.is_empty(), "{}", row.control_id);
+                    if let ControlModel::Button(button) = &row.control {
+                        assert_ne!(
+                            title,
+                            button.label.trim(),
+                            "host row copy duplicates SDK label: {}",
+                            row.control_id
+                        );
+                    }
+                }
+            }
+            row_ids.extend(group.rows.iter().map(|row| row.control_id.clone()));
+        }
+        let expected = view
+            .controls
+            .iter()
+            .filter(|control| !matches!(control, ControlModel::ConfirmationDialog(_)))
+            .map(|control| control.control_id().as_str().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(row_ids, expected, "{}", page.id());
+        assert!(sections.dialog.is_none(), "{}", page.id());
+    }
+
+    let titles_for = |controller: &mut SettingsController, page: PageId| {
+        controller.open_page(page);
+        let view = controller.render_current();
+        presentation::page_sections(view.page, &view.controls)
+            .groups
+            .into_iter()
+            .map(|group| group.title)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        titles_for(&mut controller, PageId::AccountSeats),
+        vec!["账号资料", "登录与安全", "席位与下次登录"]
+    );
+    assert_eq!(
+        titles_for(&mut controller, PageId::DisplayLayout),
+        vec!["布局与试用", "显示背光", "布局候选"]
+    );
+    assert_eq!(
+        titles_for(&mut controller, PageId::Input),
+        vec!["键盘布局", "快捷键与输入法", "设备偏好"]
+    );
+    assert_eq!(
+        titles_for(&mut controller, PageId::PowerStorage),
+        vec!["供电与电池", "超时", "节能档位", "挂起", "存储卷"]
+    );
+    assert_eq!(
+        titles_for(&mut controller, PageId::NotificationsPrivacy),
+        vec!["勿扰计划", "手动勿扰", "锁屏", "最近文件历史", "通知偏好"]
+    );
+    assert_eq!(
+        titles_for(&mut controller, PageId::LanguageTime),
+        vec!["个人区域偏好", "整机设置"]
+    );
+    assert_eq!(
+        titles_for(&mut controller, PageId::Accessibility),
+        vec!["视觉偏好", "放大与屏幕阅读器"]
+    );
+}
+
+#[test]
+fn app_volume_rows_group_by_application_and_keep_partial_failures() {
+    let controls = vec![
+        field_control(
+            "sound.device.volume.out1",
+            "sound.device.volume:out1",
+            "设备音量 · 扬声器",
+            Some("%"),
+            Some("共享设备 · 整机"),
+            Some("70"),
+            Availability::Enabled,
+            None,
+        ),
+        field_control(
+            "sound.app.volume.101:Player",
+            "sound.app.volume:101:Player",
+            "应用音量 · Player（PID 101，2 条流）",
+            Some("%"),
+            Some("仅此登录 · 整组应用音量"),
+            Some("70"),
+            Availability::Enabled,
+            Some(
+                "仅此登录 · PID 101 · 2 条流（可写 2）；各流实际值：s1: 80%、s2: 60%；s1 已生效：80%；s2 已拒绝（本次申请 40%；上次确认 60%）：not_authorized"
+                    .into(),
+            ),
+        ),
+        field_control(
+            "sound.stream.volume.s1",
+            "sound.stream.volume:s1",
+            "Player · 流 s1",
+            Some("%"),
+            Some("仅此登录 · 应用音量"),
+            Some("80"),
+            Availability::Enabled,
+            None,
+        ),
+        switch_control(
+            "sound.stream.mute.s2",
+            "sound.stream.mute:s2",
+            "Player · 静音（流 s2）",
+            true,
+            Availability::Enabled,
+            BusinessStatus::Idle,
+            None,
+        ),
+        field_control(
+            "sound.app.volume.102:Player",
+            "sound.app.volume:102:Player",
+            "应用音量 · Player（PID 102，1 条流）",
+            Some("%"),
+            Some("仅此登录 · 整组应用音量"),
+            Some("50"),
+            Availability::Enabled,
+            None,
+        ),
+        field_control(
+            "sound.stream.volume.s3",
+            "sound.stream.volume:s3",
+            "Player · 流 s3",
+            Some("%"),
+            Some("仅此登录 · 应用音量"),
+            Some("50"),
+            Availability::Enabled,
+            None,
+        ),
+        field_control(
+            "sound.stream.unattributed.u1",
+            "readonly:sound.stream.unattributed.u1",
+            "未归属音频流 · u1",
+            None,
+            Some("仅此登录 · 只读"),
+            Some("30%"),
+            Availability::ReadOnly {
+                reason: "只读".into(),
+            },
+            None,
+        ),
+    ];
+    let outcomes = BTreeMap::from([
+        (
+            "sound.app.volume.101:Player".to_string(),
+            RowOutcome {
+                target: "sound.app.volume.101:Player".into(),
+                scope: "仅此登录 · 整组应用音量".into(),
+                kind: RowOutcomeKind::PartialFailure,
+            },
+        ),
+        (
+            "sound.stream.volume.s1".to_string(),
+            RowOutcome {
+                target: "sound.stream.volume.s1".into(),
+                scope: "仅此登录 · 应用音量".into(),
+                kind: RowOutcomeKind::Confirmed,
+            },
+        ),
+        (
+            "sound.stream.volume.s2".to_string(),
+            RowOutcome {
+                target: "sound.stream.volume.s2".into(),
+                scope: "仅此登录 · 应用音量".into(),
+                kind: RowOutcomeKind::Rejected,
+            },
+        ),
+    ]);
+    let sections = presentation::page_sections_with_outcomes(PageId::Sound, &controls, &outcomes);
+    let titles = sections
+        .groups
+        .iter()
+        .map(|group| group.title.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        titles,
+        vec![
+            "设备主音量",
+            "应用音量 · Player（PID 101）",
+            "应用音量 · Player（PID 102）",
+            "未归属音频流",
+        ]
+    );
+    assert_eq!(
+        sections.groups[1]
+            .rows
+            .iter()
+            .map(|row| row.control_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "sound.app.volume.101:Player",
+            "sound.stream.volume.s1",
+            "sound.stream.mute.s2",
+        ]
+    );
+    assert_eq!(
+        sections.groups[2]
+            .rows
+            .iter()
+            .map(|row| row.control_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["sound.app.volume.102:Player", "sound.stream.volume.s3"]
+    );
+    let partial = &sections.groups[1].rows[0];
+    assert_eq!(
+        (partial.state, partial.state_text),
+        (RowVisualState::PartialFailure, Some("部分失败"))
+    );
+}
+
+#[test]
+fn group_badge_folds_only_the_same_whole_group_request() {
+    let resources = vec![
+        resource(
+            "s1",
+            "node",
+            "login",
+            json!({
+                "is_stream": true,
+                "direction": "output",
+                "volume_percent": 80,
+                "mute": false,
+                "write_capable": true,
+                "owner_pid": 101,
+                "owner_application": "Player"
+            }),
+            &[],
+        ),
+        resource(
+            "s2",
+            "node",
+            "login",
+            json!({
+                "is_stream": true,
+                "direction": "output",
+                "volume_percent": 60,
+                "mute": false,
+                "write_capable": true,
+                "owner_pid": 101,
+                "owner_application": "Player"
+            }),
+            &[],
+        ),
+    ];
+    let capabilities = json!({
+        "read": true,
+        "set_stream_volume": true,
+        "set_stream_mute": true,
+        "set_device_volume": true,
+        "set_route": true
+    });
+    let fake = FakeServices::new().with_state(online_domain(
+        "audio",
+        1,
+        capabilities.clone(),
+        resources.clone(),
+    ));
+    let (mut controller, shared) = controller_pair(fake);
+    controller.open_page(PageId::Sound);
+
+    let group_outcome = |controller: &SettingsController| {
+        let view = controller.render_current();
+        let sections = presentation::page_sections_for_view(&view);
+        let group_row = sections
+            .groups
+            .iter()
+            .flat_map(|group| group.rows.iter())
+            .find(|row| row.control_id == "sound.app.volume.101:Player")
+            .expect("group row");
+        (
+            group_row.state,
+            group_row.state_text,
+            group_row.outcome.clone(),
+        )
+    };
+    assert_eq!(
+        group_outcome(&controller),
+        (RowVisualState::Default, None, None)
+    );
+
+    let view = controller.render_current();
+    let stream_action = field_model(&view, "sound.stream.volume.s1")
+        .action_id
+        .as_str()
+        .to_string();
+    controller.handle_event(event(
+        &stream_action,
+        UserEventKind::FieldEditRequested { value: "40".into() },
+    ));
+    assert_eq!(shared.submissions().len(), 1);
+    let mut updated = resources.clone();
+    updated[0]["fields"]["volume_percent"] = json!(40);
+    shared.set_domain(online_domain(
+        "audio",
+        2,
+        capabilities.clone(),
+        updated.clone(),
+    ));
+    assert!(controller.pump());
+    assert!(matches!(
+        controller.row("audio.stream.volume:s1").status,
+        RowStatus::Confirmed { ref value } if value == "40%"
+    ));
+    // An independent stream write must not be folded into the whole-group
+    // badge; the per-stream row still carries its own receipt.
+    assert_eq!(
+        group_outcome(&controller),
+        (RowVisualState::Default, None, None),
+        "independent stream success must not mark the whole group effective"
+    );
+    let independent_view = controller.render_current();
+    let sections = presentation::page_sections_for_view(&independent_view);
+    let stream_row = sections
+        .groups
+        .iter()
+        .flat_map(|group| group.rows.iter())
+        .find(|row| row.control_id == "sound.stream.volume.s1")
+        .expect("stream row");
+    assert_eq!(
+        (stream_row.state, stream_row.state_text),
+        (RowVisualState::Success, Some("已生效")),
+        "the per-stream row still carries its own receipt"
+    );
+
+    // Submitting the whole-group row tags both streams with one request id;
+    // only that same request is folded into the group badge.
+    let group_action = field_model(&independent_view, "sound.app.volume.101:Player")
+        .action_id
+        .as_str()
+        .to_string();
+    controller.handle_event(event(
+        &group_action,
+        UserEventKind::FieldEditRequested { value: "40".into() },
+    ));
+    let submissions = shared.submissions();
+    assert_eq!(submissions.len(), 3);
+    let s2_submission = submissions
+        .iter()
+        .find(|submission| submission.targets[0].id == "s2")
+        .unwrap()
+        .clone();
+    assert!(matches!(group_outcome(&controller).1, Some("正在提交")));
+
+    // One stream confirms, the other is rejected: the partial failure comes
+    // from the same whole-group request and stays on the group badge, while
+    // the helper text keeps each stream's actual value and failure reason.
+    shared.push_action(result_for(
+        &s2_submission,
+        "rejected",
+        None,
+        Some("not_authorized"),
+        Some("backend refused"),
+    ));
+    let mut group_updated = updated.clone();
+    group_updated[0]["fields"]["volume_percent"] = json!(40);
+    shared.set_domain(online_domain(
+        "audio",
+        3,
+        capabilities.clone(),
+        group_updated.clone(),
+    ));
+    assert!(controller.pump());
+    assert!(matches!(
+        controller.row("audio.stream.volume:s1").status,
+        RowStatus::Confirmed { ref value } if value == "40%"
+    ));
+    assert!(matches!(
+        controller.row("audio.stream.volume:s2").status,
+        RowStatus::Rejected { ref code, .. } if code == "not_authorized"
+    ));
+    assert_eq!(
+        group_outcome(&controller),
+        (
+            RowVisualState::PartialFailure,
+            Some("部分失败"),
+            Some(RowOutcome {
+                target: "sound.app.volume.101:Player".into(),
+                scope: "仅此登录 · 整组应用音量".into(),
+                kind: RowOutcomeKind::PartialFailure,
+            })
+        )
+    );
+    let partial_view = controller.render_current();
+    let helper = field_model(&partial_view, "sound.app.volume.101:Player")
+        .helper_text
+        .as_deref()
+        .unwrap();
+    assert!(helper.contains("s1: 40%"));
+    assert!(helper.contains("s2: 60%"));
+    assert!(helper.contains("已拒绝（本次申请 40%；上次确认 60%）：not_authorized/backend refused"));
+
+    // A later independent write on one stream still must not turn the whole
+    // group badge into "已生效"; the group request's partial failure remains.
+    controller.handle_event(event(
+        &stream_action,
+        UserEventKind::FieldEditRequested { value: "20".into() },
+    ));
+    let mut reupdated = updated.clone();
+    reupdated[0]["fields"]["volume_percent"] = json!(20);
+    shared.set_domain(online_domain("audio", 4, capabilities, reupdated));
+    assert!(controller.pump());
+    assert!(matches!(
+        controller.row("audio.stream.volume:s1").status,
+        RowStatus::Confirmed { ref value } if value == "20%"
+    ));
+    assert_eq!(
+        group_outcome(&controller),
+        (RowVisualState::Default, None, None),
+        "independent stream write after a group request supersedes the group badge"
+    );
+}
+
+#[test]
+fn group_badge_does_not_upgrade_when_a_failed_stream_loses_write_capability() {
+    let resources = vec![
+        resource(
+            "s1",
+            "node",
+            "login",
+            json!({
+                "is_stream": true,
+                "direction": "output",
+                "volume_percent": 80,
+                "mute": false,
+                "write_capable": true,
+                "owner_pid": 101,
+                "owner_application": "Player"
+            }),
+            &[],
+        ),
+        resource(
+            "s2",
+            "node",
+            "login",
+            json!({
+                "is_stream": true,
+                "direction": "output",
+                "volume_percent": 60,
+                "mute": false,
+                "write_capable": true,
+                "owner_pid": 101,
+                "owner_application": "Player"
+            }),
+            &[],
+        ),
+    ];
+    let capabilities = json!({
+        "read": true,
+        "set_stream_volume": true,
+        "set_stream_mute": true,
+        "set_device_volume": true,
+        "set_route": true
+    });
+    let fake = FakeServices::new().with_state(online_domain(
+        "audio",
+        1,
+        capabilities.clone(),
+        resources.clone(),
+    ));
+    let (mut controller, shared) = controller_pair(fake);
+    controller.open_page(PageId::Sound);
+
+    let group_outcome = |controller: &SettingsController| {
+        let view = controller.render_current();
+        let sections = presentation::page_sections_for_view(&view);
+        sections
+            .groups
+            .iter()
+            .flat_map(|group| group.rows.iter())
+            .find(|row| row.control_id == "sound.app.volume.101:Player")
+            .map(|row| (row.state, row.state_text))
+            .expect("group row")
+    };
+
+    let view = controller.render_current();
+    let group_action = field_model(&view, "sound.app.volume.101:Player")
+        .action_id
+        .as_str()
+        .to_string();
+    controller.handle_event(event(
+        &group_action,
+        UserEventKind::FieldEditRequested { value: "40".into() },
+    ));
+    let submissions = shared.submissions();
+    assert_eq!(submissions.len(), 2);
+    let s2_submission = submissions
+        .iter()
+        .find(|submission| submission.targets[0].id == "s2")
+        .unwrap()
+        .clone();
+
+    // s1 confirms and s2 is rejected under the same whole-group request.
+    shared.push_action(result_for(
+        &s2_submission,
+        "rejected",
+        None,
+        Some("not_authorized"),
+        Some("backend refused"),
+    ));
+    let mut updated = resources.clone();
+    updated[0]["fields"]["volume_percent"] = json!(40);
+    shared.set_domain(online_domain(
+        "audio",
+        2,
+        capabilities.clone(),
+        updated.clone(),
+    ));
+    assert!(controller.pump());
+    assert_eq!(
+        group_outcome(&controller),
+        (RowVisualState::PartialFailure, Some("部分失败"))
+    );
+
+    // Revoking only the failed stream's write capability shrinks the current
+    // writable set, but must not upgrade the old request to success.
+    let mut revoked = updated.clone();
+    revoked[1]["fields"]["write_capable"] = json!(false);
+    shared.set_domain(online_domain("audio", 3, capabilities, revoked));
+    assert!(controller.pump());
+    assert_eq!(
+        group_outcome(&controller),
+        (RowVisualState::PartialFailure, Some("部分失败")),
+        "a permission revocation must not upgrade the whole request to success"
+    );
+    let view = controller.render_current();
+    let helper = field_model(&view, "sound.app.volume.101:Player")
+        .helper_text
+        .as_deref()
+        .unwrap();
+    assert!(helper.contains("s2: 60%"));
+    assert!(helper.contains("已拒绝（本次申请 40%；上次确认 60%）：not_authorized/backend refused"));
+}
+
+#[test]
+fn group_badge_keeps_both_receipts_when_queued_invalid_stream_input_arrives_mid_group_request() {
+    let resources = vec![
+        resource(
+            "s1",
+            "node",
+            "login",
+            json!({
+                "is_stream": true,
+                "direction": "output",
+                "volume_percent": 80,
+                "mute": false,
+                "write_capable": true,
+                "owner_pid": 101,
+                "owner_application": "Player"
+            }),
+            &[],
+        ),
+        resource(
+            "s2",
+            "node",
+            "login",
+            json!({
+                "is_stream": true,
+                "direction": "output",
+                "volume_percent": 60,
+                "mute": false,
+                "write_capable": true,
+                "owner_pid": 101,
+                "owner_application": "Player"
+            }),
+            &[],
+        ),
+    ];
+    let capabilities = json!({
+        "read": true,
+        "set_stream_volume": true,
+        "set_stream_mute": true,
+        "set_device_volume": true,
+        "set_route": true
+    });
+    let fake = FakeServices::new().with_state(online_domain(
+        "audio",
+        1,
+        capabilities.clone(),
+        resources.clone(),
+    ));
+    let (mut controller, shared) = controller_pair(fake);
+    controller.open_page(PageId::Sound);
+
+    let group_outcome = |controller: &SettingsController| {
+        let view = controller.render_current();
+        let sections = presentation::page_sections_for_view(&view);
+        sections
+            .groups
+            .iter()
+            .flat_map(|group| group.rows.iter())
+            .find(|row| row.control_id == "sound.app.volume.101:Player")
+            .map(|row| (row.state, row.state_text))
+            .expect("group row")
+    };
+
+    let view = controller.render_current();
+    let group_action = field_model(&view, "sound.app.volume.101:Player")
+        .action_id
+        .as_str()
+        .to_string();
+    let stream_action = field_model(&view, "sound.stream.volume.s1")
+        .action_id
+        .as_str()
+        .to_string();
+    controller.handle_event(event(
+        &group_action,
+        UserEventKind::FieldEditRequested { value: "40".into() },
+    ));
+    let submissions = shared.submissions();
+    assert_eq!(submissions.len(), 2);
+    let group_request = controller
+        .row("audio.app.volume:101:Player")
+        .group_request
+        .expect("group request id");
+    let s1_request_id = controller
+        .row("audio.stream.volume:s1")
+        .pending
+        .as_ref()
+        .expect("in-flight stream request")
+        .request_id
+        .clone();
+
+    // The invalid single-stream input is queued in the same batch as the
+    // whole-group submit; it must not overwrite the in-flight stream request
+    // or detach it from the group badge.
+    controller.handle_event(event(
+        &stream_action,
+        UserEventKind::FieldEditRequested {
+            value: "abc".into(),
+        },
+    ));
+    assert_eq!(shared.submissions().len(), 2);
+    let s1_row = controller.row("audio.stream.volume:s1");
+    assert_eq!(
+        s1_row
+            .pending
+            .as_ref()
+            .map(|pending| pending.request_id.as_str()),
+        Some(s1_request_id.as_str())
+    );
+    assert!(matches!(
+        s1_row.status,
+        RowStatus::Submitting { ref requested } if requested == "40%"
+    ));
+    assert_eq!(
+        s1_row.group_request.as_deref(),
+        Some(group_request.as_str())
+    );
+    assert_eq!(
+        group_outcome(&controller),
+        (RowVisualState::Waiting, Some("正在提交"))
+    );
+    let pending_view = controller.render_current();
+    let stream_helper = field_model(&pending_view, "sound.stream.volume.s1")
+        .helper_text
+        .as_deref()
+        .unwrap_or_default();
+    assert!(
+        stream_helper.contains("音量必须是 0–100 的整数"),
+        "invalid queued input must keep a correctable hint beside the stream field: {stream_helper}"
+    );
+    let sections = presentation::page_sections_for_view(&pending_view);
+    let stream_row = sections
+        .groups
+        .iter()
+        .flat_map(|group| group.rows.iter())
+        .find(|row| row.control_id == "sound.stream.volume.s1")
+        .expect("stream row");
+    assert_eq!(
+        (stream_row.state, stream_row.state_text),
+        (RowVisualState::Waiting, Some("正在提交")),
+        "the validation hint must coexist with the in-flight stream state"
+    );
+
+    // Both valid receipts still confirm, and the independent invalid input is
+    // not folded into the group badge.
+    for submission in &submissions {
+        shared.push_action(result_for(submission, "applied", Some(1), None, None));
+    }
+    let mut updated = resources.clone();
+    updated[0]["fields"]["volume_percent"] = json!(40);
+    updated[1]["fields"]["volume_percent"] = json!(40);
+    shared.set_domain(online_domain(
+        "audio",
+        2,
+        capabilities.clone(),
+        updated.clone(),
+    ));
+    assert!(controller.pump());
+    assert!(matches!(
+        controller.row("audio.stream.volume:s1").status,
+        RowStatus::Confirmed { ref value } if value == "40%"
+    ));
+    assert!(matches!(
+        controller.row("audio.stream.volume:s2").status,
+        RowStatus::Confirmed { ref value } if value == "40%"
+    ));
+    assert_eq!(
+        group_outcome(&controller),
+        (RowVisualState::Success, Some("已生效"))
+    );
+    let confirmed_view = controller.render_current();
+    let stream_helper = field_model(&confirmed_view, "sound.stream.volume.s1")
+        .helper_text
+        .as_deref()
+        .unwrap_or_default();
+    assert!(
+        stream_helper.contains("音量必须是 0–100 的整数"),
+        "receipts must not wipe the uncorrected validation hint: {stream_helper}"
+    );
+    let helper = field_model(&confirmed_view, "sound.app.volume.101:Player")
+        .helper_text
+        .as_deref()
+        .unwrap();
+    assert!(!helper.contains("部分失败"));
+    assert!(!helper.contains("invalid_field"));
+
+    // Submitting a valid value on the stream row corrects the draft and
+    // clears the hint.
+    controller.handle_event(event(
+        &stream_action,
+        UserEventKind::FieldEditRequested { value: "50".into() },
+    ));
+    let submissions = shared.submissions();
+    assert_eq!(submissions.len(), 3);
+    let corrected_view = controller.render_current();
+    let stream_helper = field_model(&corrected_view, "sound.stream.volume.s1")
+        .helper_text
+        .as_deref()
+        .unwrap_or_default();
+    assert!(
+        !stream_helper.contains("音量必须是 0–100 的整数"),
+        "a valid stream write must clear the validation hint: {stream_helper}"
+    );
+    let correction = submissions[2].clone();
+    shared.push_action(result_for(&correction, "applied", Some(2), None, None));
+    let mut corrected = updated;
+    corrected[0]["fields"]["volume_percent"] = json!(50);
+    shared.set_domain(online_domain("audio", 3, capabilities, corrected));
+    assert!(controller.pump());
+    assert!(matches!(
+        controller.row("audio.stream.volume:s1").status,
+        RowStatus::Confirmed { ref value } if value == "50%"
+    ));
+}
+
+#[test]
+fn stream_validation_hint_does_not_leak_to_reused_stream_id() {
+    let capabilities = json!({
+        "read": true,
+        "set_stream_volume": true,
+        "set_stream_mute": true,
+        "set_device_volume": true,
+        "set_route": true
+    });
+    let stream = |id: &str, pid: u64, application: &str, volume: i64| {
+        resource(
+            id,
+            "node",
+            "login",
+            json!({
+                "is_stream": true,
+                "direction": "output",
+                "volume_percent": volume,
+                "mute": false,
+                "write_capable": true,
+                "owner_pid": pid,
+                "owner_application": application
+            }),
+            &[],
+        )
+    };
+
+    for reuse_in_same_pump in [false, true] {
+        let resources = vec![
+            stream("s1", 101, "Player", 80),
+            stream("s2", 101, "Player", 60),
+        ];
+        let fake = FakeServices::new().with_state(online_domain(
+            "audio",
+            1,
+            capabilities.clone(),
+            resources.clone(),
+        ));
+        let (mut controller, shared) = controller_pair(fake);
+        controller.open_page(PageId::Sound);
+
+        let group_outcome = |controller: &SettingsController| {
+            let view = controller.render_current();
+            let sections = presentation::page_sections_for_view(&view);
+            sections
+                .groups
+                .iter()
+                .flat_map(|group| group.rows.iter())
+                .find(|row| row.control_id == "sound.app.volume.101:Player")
+                .map(|row| (row.state, row.state_text))
+                .expect("group row")
+        };
+
+        let view = controller.render_current();
+        let group_action = field_model(&view, "sound.app.volume.101:Player")
+            .action_id
+            .as_str()
+            .to_string();
+        let stream_action = field_model(&view, "sound.stream.volume.s1")
+            .action_id
+            .as_str()
+            .to_string();
+        controller.handle_event(event(
+            &group_action,
+            UserEventKind::FieldEditRequested { value: "40".into() },
+        ));
+        let submissions = shared.submissions();
+        assert_eq!(submissions.len(), 2);
+        controller.handle_event(event(
+            &stream_action,
+            UserEventKind::FieldEditRequested {
+                value: "abc".into(),
+            },
+        ));
+        assert_eq!(shared.submissions().len(), 2);
+
+        for submission in &submissions {
+            shared.push_action(result_for(submission, "applied", Some(1), None, None));
+        }
+        let mut updated = resources.clone();
+        updated[0]["fields"]["volume_percent"] = json!(40);
+        updated[1]["fields"]["volume_percent"] = json!(40);
+        shared.set_domain(online_domain(
+            "audio",
+            2,
+            capabilities.clone(),
+            updated.clone(),
+        ));
+        assert!(controller.pump());
+        assert_eq!(
+            group_outcome(&controller),
+            (RowVisualState::Success, Some("已生效"))
+        );
+        let confirmed_view = controller.render_current();
+        let stream_helper = field_model(&confirmed_view, "sound.stream.volume.s1")
+            .helper_text
+            .as_deref()
+            .unwrap_or_default();
+        assert!(
+            stream_helper.contains("音量必须是 0–100 的整数"),
+            "precondition: the uncorrected hint survives the receipts: {stream_helper}"
+        );
+
+        let removed = vec![updated[1].clone()];
+        let reused = vec![stream("s1", 202, "Recorder", 35), updated[1].clone()];
+        if reuse_in_same_pump {
+            shared.set_domain(online_domain("audio", 3, capabilities.clone(), removed));
+            shared.set_domain(online_domain("audio", 4, capabilities.clone(), reused));
+            assert!(controller.pump());
+        } else {
+            shared.set_domain(online_domain("audio", 3, capabilities.clone(), removed));
+            assert!(controller.pump());
+            shared.set_domain(online_domain("audio", 4, capabilities.clone(), reused));
+            assert!(controller.pump());
+        }
+
+        let reused_view = controller.render_current();
+        let reused_field = field_model(&reused_view, "sound.stream.volume.s1");
+        assert_eq!(reused_field.value.as_deref(), Some("35"));
+        let reused_helper = reused_field.helper_text.as_deref().unwrap_or_default();
+        assert!(
+            reused_helper.contains("PID 202"),
+            "the reused stream field must show its own attribution: {reused_helper}"
+        );
+        assert!(
+            !reused_helper.contains("输入有误")
+                && !reused_helper.contains("音量必须是 0–100 的整数"),
+            "a reused node id must not inherit the removed stream's validation hint: {reused_helper}"
+        );
+        assert!(controller
+            .row("audio.stream.volume:s1")
+            .validation_error
+            .is_none());
+    }
+}
+
+#[test]
+fn combined_row_outcome_folds_child_statuses_by_severity() {
+    assert_eq!(combined_row_outcome("row", "scope", &[]), None);
+    assert_eq!(
+        combined_row_outcome("row", "scope", &[&RowStatus::Idle]),
+        None
+    );
+    let confirmed = |value: &str| RowStatus::Confirmed {
+        value: value.to_string(),
+    };
+    let rejected = |code: &str| RowStatus::Rejected {
+        requested: None,
+        code: code.to_string(),
+        detail: None,
+    };
+    let failed = |code: &str| RowStatus::Failed {
+        requested: None,
+        code: code.to_string(),
+        detail: None,
+    };
+    let unknown = |reason: &str| RowStatus::Unknown {
+        requested: None,
+        reason: reason.to_string(),
+    };
+    assert_eq!(
+        combined_row_outcome("row", "scope", &[&confirmed("1"), &confirmed("2")]),
+        Some(RowOutcome {
+            target: "row".into(),
+            scope: "scope".into(),
+            kind: RowOutcomeKind::Confirmed,
+        })
+    );
+    assert_eq!(
+        combined_row_outcome("row", "scope", &[&confirmed("1"), &rejected("denied")]),
+        Some(RowOutcome {
+            target: "row".into(),
+            scope: "scope".into(),
+            kind: RowOutcomeKind::PartialFailure,
+        })
+    );
+    assert_eq!(
+        combined_row_outcome("row", "scope", &[&confirmed("1"), &failed("io")]),
+        Some(RowOutcome {
+            target: "row".into(),
+            scope: "scope".into(),
+            kind: RowOutcomeKind::PartialFailure,
+        })
+    );
+    assert_eq!(
+        combined_row_outcome("row", "scope", &[&confirmed("1"), &unknown("timeout")]),
+        Some(RowOutcome {
+            target: "row".into(),
+            scope: "scope".into(),
+            kind: RowOutcomeKind::PartialFailure,
+        })
+    );
+    assert_eq!(
+        combined_row_outcome("row", "scope", &[&rejected("denied")]),
+        Some(RowOutcome {
+            target: "row".into(),
+            scope: "scope".into(),
+            kind: RowOutcomeKind::Rejected,
+        })
+    );
+    assert_eq!(
+        combined_row_outcome(
+            "row",
+            "scope",
+            &[&RowStatus::AwaitingReadback {
+                requested: "80".into()
+            }]
+        ),
+        Some(RowOutcome {
+            target: "row".into(),
+            scope: "scope".into(),
+            kind: RowOutcomeKind::AwaitingReadback,
+        })
+    );
+    assert_eq!(
+        combined_row_outcome(
+            "row",
+            "scope",
+            &[
+                &RowStatus::Submitting {
+                    requested: "80".into()
+                },
+                &rejected("denied"),
+            ]
+        ),
+        Some(RowOutcome {
+            target: "row".into(),
+            scope: "scope".into(),
+            kind: RowOutcomeKind::Submitting,
+        })
+    );
+    assert_eq!(
+        combined_row_outcome(
+            "row",
+            "scope",
+            &[
+                &RowStatus::Loading,
+                &RowStatus::Submitting {
+                    requested: "80".into()
+                },
+            ]
+        ),
+        Some(RowOutcome {
+            target: "row".into(),
+            scope: "scope".into(),
+            kind: RowOutcomeKind::Submitting,
+        })
+    );
+    assert_eq!(
+        combined_row_outcome(
+            "row",
+            "scope",
+            &[&RowStatus::Saved {
+                value: "已保存".into()
+            }]
+        ),
+        Some(RowOutcome {
+            target: "row".into(),
+            scope: "scope".into(),
+            kind: RowOutcomeKind::Saved,
+        })
+    );
+    assert_eq!(
+        combined_row_outcome(
+            "row",
+            "scope",
+            &[
+                &RowStatus::Saved {
+                    value: "已保存".into()
+                },
+                &confirmed("1"),
+            ]
+        ),
+        Some(RowOutcome {
+            target: "row".into(),
+            scope: "scope".into(),
+            kind: RowOutcomeKind::Confirmed,
+        })
+    );
+}
+
+#[test]
+fn accessibility_preview_toggle_never_inherits_apply_receipt() {
+    let (mut controller, _) = controller_pair(FakeServices::new());
+    controller.open_page(PageId::Accessibility);
+    controller.toggle_accessibility_preview(keys::HIGH_CONTRAST, true);
+    controller.apply_accessibility(keys::HIGH_CONTRAST, SaveScope::LoginOnly, None);
+    let applied = controller.render_current();
+    let sections = presentation::page_sections_for_view(&applied);
+    let rows = &sections.groups[0].rows;
+    let apply_login = rows
+        .iter()
+        .find(|row| row.control_id == "accessibility.apply.high_contrast.login")
+        .expect("apply login row");
+    assert_eq!(
+        (apply_login.state, apply_login.state_text),
+        (RowVisualState::Success, Some("已生效"))
+    );
+    assert_eq!(apply_login.scope.as_deref(), Some("仅此登录应用"));
+    assert_eq!(
+        apply_login
+            .outcome
+            .as_ref()
+            .map(|outcome| outcome.scope.as_str()),
+        Some("仅此登录")
+    );
+    assert_eq!(
+        apply_login.outcome.as_ref().map(|outcome| &outcome.kind),
+        Some(&RowOutcomeKind::Confirmed)
+    );
+    let apply_default = rows
+        .iter()
+        .find(|row| row.control_id == "accessibility.apply.high_contrast.default")
+        .expect("apply default row");
+    assert_eq!(
+        (apply_default.state, apply_default.state_text),
+        (RowVisualState::Default, None),
+        "default-scope apply row must not inherit the login receipt"
+    );
+
+    // Reverse the draft preview after applying: the switch row describes the
+    // draft, not the applied result, so it must not stay marked as applied.
+    controller.toggle_accessibility_preview(keys::HIGH_CONTRAST, false);
+    let toggled = controller.render_current();
+    let toggled_sections = presentation::page_sections_for_view(&toggled);
+    let toggle_row = toggled_sections.groups[0]
+        .rows
+        .iter()
+        .find(|row| row.control_id == "accessibility.toggle.high_contrast")
+        .expect("preview toggle row");
+    assert_eq!(
+        (toggle_row.state, toggle_row.state_text),
+        (RowVisualState::Default, None)
+    );
+    assert_eq!(toggle_row.outcome, None);
+    let still_applied = toggled_sections.groups[0]
+        .rows
+        .iter()
+        .find(|row| row.control_id == "accessibility.apply.high_contrast.login")
+        .expect("apply login row");
+    assert_eq!(
+        (still_applied.state, still_applied.state_text),
+        (RowVisualState::Success, Some("已生效"))
+    );
+}
+
+#[test]
+fn row_visual_state_separates_disabled_readonly_waiting_rejection_and_partial_failure() {
+    let field = |helper: Option<&str>| {
+        field_control(
+            "display.brightness.DP-1",
+            "display.brightness:DP-1",
+            "背光 · DP-1",
+            Some("%"),
+            Some("本席 · 该输出"),
+            Some("80"),
+            Availability::Enabled,
+            helper.map(str::to_string),
+        )
+    };
+    let outcome = |kind| RowOutcome {
+        target: "display.brightness.DP-1".into(),
+        scope: "本席 · 该输出".into(),
+        kind,
+    };
+    assert_eq!(
+        presentation::row_visual_state(&field(None), None),
+        (RowVisualState::Default, None)
+    );
+    assert_eq!(
+        presentation::row_visual_state(
+            &field_control(
+                "display.brightness.DP-1",
+                "display.brightness:DP-1",
+                "背光 · DP-1",
+                Some("%"),
+                Some("本席 · 该输出"),
+                Some("80"),
+                disabled("尚无 Seatloom 背光写能力"),
+                None,
+            ),
+            None,
+        ),
+        (RowVisualState::Disabled, Some("不可用"))
+    );
+    assert_eq!(
+        presentation::row_visual_state(
+            &field_control(
+                "display.brightness.DP-1",
+                "readonly:display.brightness.DP-1",
+                "背光 · DP-1",
+                Some("%"),
+                Some("本席 · 该输出"),
+                Some("80"),
+                read_only("尚无 Seatloom 背光写能力"),
+                None,
+            ),
+            None,
+        ),
+        (RowVisualState::ReadOnly, Some("只读"))
+    );
+    assert_eq!(
+        presentation::row_visual_state(
+            &field(Some("最大 100%；等待回读：本次申请 80%；上次确认 70%")),
+            Some(&outcome(RowOutcomeKind::AwaitingReadback)),
+        ),
+        (RowVisualState::Waiting, Some("正在等待回读"))
+    );
+    assert_eq!(
+        presentation::row_visual_state(
+            &field(Some("已拒绝（本次申请 80%；上次确认 70%）：not_authorized")),
+            Some(&outcome(RowOutcomeKind::Rejected)),
+        ),
+        (RowVisualState::Rejected, Some("已拒绝"))
+    );
+    // A rejection detail can mention "已生效" while explaining that the value
+    // was not applied; only the typed outcome decides the badge.
+    assert_eq!(
+        presentation::row_visual_state(
+            &field(Some("已拒绝（本次申请 80%；上次确认 70%）：未标成已生效")),
+            Some(&outcome(RowOutcomeKind::Rejected)),
+        ),
+        (RowVisualState::Rejected, Some("已拒绝"))
+    );
+    assert_eq!(
+        presentation::row_visual_state(
+            &field(Some(
+                "未生效（本次申请 80%；上次确认 70%）：backend refused"
+            )),
+            Some(&outcome(RowOutcomeKind::Failed)),
+        ),
+        (RowVisualState::Failed, Some("未生效"))
+    );
+    assert_eq!(
+        presentation::row_visual_state(
+            &field(Some("结果不明（本次申请 80%；上次确认 70%）：timeout")),
+            Some(&outcome(RowOutcomeKind::Unknown)),
+        ),
+        (RowVisualState::Unknown, Some("结果不明"))
+    );
+    assert_eq!(
+        presentation::row_visual_state(
+            &field(Some(
+                "仅此登录 · 2 条流；s1 已生效：80%；s2 已拒绝（本次申请 40%；上次确认 60%）：denied"
+            )),
+            Some(&outcome(RowOutcomeKind::PartialFailure)),
+        ),
+        (RowVisualState::PartialFailure, Some("部分失败"))
+    );
+    assert_eq!(
+        presentation::row_visual_state(
+            &field(Some("已生效：80%")),
+            Some(&outcome(RowOutcomeKind::Confirmed)),
+        ),
+        (RowVisualState::Success, Some("已生效"))
+    );
+    assert_eq!(
+        presentation::row_visual_state(
+            &field(Some("已保存（仅此登录）")),
+            Some(&outcome(RowOutcomeKind::Saved)),
+        ),
+        (RowVisualState::Success, Some("已保存"))
+    );
+    assert_eq!(
+        presentation::row_visual_state(
+            &field(Some("已清除计划（仅此登录）")),
+            Some(&outcome(RowOutcomeKind::Cleared)),
+        ),
+        (RowVisualState::Success, Some("已保存"))
+    );
+    assert_eq!(
+        presentation::row_visual_state(
+            &field(Some("正在读取")),
+            Some(&outcome(RowOutcomeKind::Loading)),
+        ),
+        (RowVisualState::Waiting, Some("正在读取"))
+    );
+    assert_eq!(
+        presentation::row_visual_state(
+            &field(Some("正在提交")),
+            Some(&outcome(RowOutcomeKind::Submitting)),
+        ),
+        (RowVisualState::Waiting, Some("正在提交"))
+    );
+    // Prose keywords alone must not infer a row result.
+    for prose in [
+        "等待回读",
+        "已拒绝：not_authorized",
+        "未生效：backend refused",
+        "结果不明：timeout",
+        "仅此登录 · 2 条流；s1 已生效：80%；s2 已拒绝：denied",
+        "已生效：80%",
+        "已保存（仅此登录）",
+    ] {
+        assert_eq!(
+            presentation::row_visual_state(&field(Some(prose)), None),
+            (RowVisualState::Default, None),
+            "helper prose alone inferred state: {prose}"
+        );
+    }
+
+    let submitting = button_control(
+        "display.apply",
+        "display.trial",
+        "应用布局候选",
+        Availability::Enabled,
+        BusinessStatus::Submitting,
+        Some("正在提交：本次申请 125%；上次确认 100%".into()),
+    );
+    assert_eq!(
+        presentation::row_visual_state(&submitting, None),
+        (RowVisualState::Waiting, Some("正在提交"))
+    );
+    let confirmed = button_control(
+        "display.apply",
+        "display.trial",
+        "应用布局候选",
+        Availability::Enabled,
+        BusinessStatus::Confirmed,
+        None,
+    );
+    assert_eq!(
+        presentation::row_visual_state(&confirmed, None),
+        (RowVisualState::Success, Some("已生效"))
+    );
+
+    let notice = message_control(
+        "message.display_brightness",
+        "后台不可用",
+        "显示背光：offline",
+        MessageSeverity::Warning,
+        None,
+    );
+    assert_eq!(
+        presentation::row_visual_state(&notice, None),
+        (RowVisualState::Default, None)
+    );
+    assert_eq!(presentation::row_layout(&notice).0, RowLayout::Notice);
+    assert_eq!(
+        presentation::row_layout(&field(None)).0,
+        RowLayout::Property
+    );
+    let selection = selection_control(
+        "network.wifi.list",
+        "network.wifi.select",
+        "无线网络",
+        vec![selection_option("home", "Home")],
+        Some("home"),
+        Availability::Enabled,
+        None,
+    );
+    let (selection_layout, selection_title, selection_scope) = presentation::row_layout(&selection);
+    assert_eq!(selection_layout, RowLayout::Property);
+    assert_eq!(selection_title.as_deref(), Some("无线网络"));
+    assert_eq!(selection_scope, None);
+
+    assert_ne!(
+        RowVisualState::Rejected.css_class(),
+        RowVisualState::PartialFailure.css_class()
+    );
+    assert_ne!(
+        RowVisualState::PartialFailure.css_class(),
+        RowVisualState::Waiting.css_class()
+    );
+    assert_ne!(
+        RowVisualState::Disabled.css_class(),
+        RowVisualState::ReadOnly.css_class()
+    );
+}
+
+#[test]
+fn action_rows_pair_host_copy_with_sdk_buttons_only_when_distinct() {
+    let controls = vec![
+        button_control(
+            "account.seat.assign",
+            "account.seat.assign",
+            "分配设备",
+            disabled("尚无 Seat 管理客户端与授权路径"),
+            BusinessStatus::Idle,
+            None,
+        ),
+        switch_control(
+            "account.auto_login",
+            "account.auto_login",
+            "自动登录（整机登录策略）",
+            false,
+            read_only("尚无可信登录策略客户端"),
+            BusinessStatus::Idle,
+            None,
+        ),
+    ];
+    let sections = presentation::page_sections(PageId::AccountSeats, &controls);
+    let assign = &sections.groups[0].rows[0];
+    assert_eq!(assign.layout, RowLayout::SplitAction);
+    assert_eq!(assign.title.as_deref(), Some("设备分配"));
+    assert_eq!(assign.scope.as_deref(), Some("从获准空闲设备组选择"));
+    assert_eq!(
+        (assign.state, assign.state_text),
+        (RowVisualState::Disabled, Some("不可用"))
+    );
+    let switch_row = &sections.groups[1].rows[0];
+    assert_eq!(switch_row.layout, RowLayout::Control);
+    assert_eq!(switch_row.title, None);
+    assert_eq!(switch_row.scope, None);
+    assert_eq!(
+        (switch_row.state, switch_row.state_text),
+        (RowVisualState::ReadOnly, Some("只读"))
+    );
+
+    let overview = vec![button_control(
+        "overview.open.network",
+        "nav:network",
+        "网络与互联网",
+        Availability::Enabled,
+        BusinessStatus::Idle,
+        None,
+    )];
+    let sections = presentation::page_sections(PageId::Overview, &overview);
+    let row = &sections.groups[0].rows[0];
+    assert_eq!(row.layout, RowLayout::Control);
+    assert_eq!(row.title, None);
+    assert_eq!(row.scope, None);
+
+    let history = vec![button_control(
+        "notifications.clear_history",
+        "notifications.clear_history",
+        "清理最近文件历史",
+        disabled("尚无 Files 历史客户端；不删除实际文件或回收站内容"),
+        BusinessStatus::Idle,
+        None,
+    )];
+    let sections = presentation::page_sections(PageId::NotificationsPrivacy, &history);
+    let row = &sections.groups[0].rows[0];
+    assert_eq!(row.layout, RowLayout::SplitAction);
+    assert_eq!(row.title.as_deref(), Some("清理历史"));
+    assert_eq!(row.scope.as_deref(), Some("不删除实际文件或回收站内容"));
+    assert_eq!(
+        (row.state, row.state_text),
+        (RowVisualState::Disabled, Some("不可用"))
+    );
+}
+
+#[test]
+fn common_notices_stay_in_their_own_status_group() {
+    let controls = vec![
+        message_control(
+            "notice.service",
+            "后台服务不可用",
+            "bus down",
+            MessageSeverity::Error,
+            None,
+        ),
+        message_control(
+            "notice.action",
+            "操作未发送",
+            "bus down",
+            MessageSeverity::Warning,
+            None,
+        ),
+        button_control(
+            "account.seat.new",
+            "account.seat.new",
+            "新建空席",
+            disabled("尚无 Seat 管理客户端"),
+            BusinessStatus::Idle,
+            None,
+        ),
+    ];
+    let sections = presentation::page_sections(PageId::AccountSeats, &controls);
+    assert_eq!(sections.groups.len(), 2);
+    assert_eq!(sections.groups[0].title, "当前状态");
+    assert_eq!(sections.groups[0].rows.len(), 2);
+    assert!(sections.groups[0]
+        .rows
+        .iter()
+        .all(|row| row.layout == RowLayout::Notice));
+    assert_eq!(sections.groups[1].title, "席位与下次登录");
 }

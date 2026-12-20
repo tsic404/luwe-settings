@@ -13,13 +13,13 @@ jobs:
       - name: Install GTK 4 build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev pkg-config
+          sudo apt-get install -y libgtk-4-dev pkg-config xvfb xauth
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      - run: xvfb-run -a cargo test --locked
       - run: cargo build --locked
       - run: cargo run --locked -- --self-check
