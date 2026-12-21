@@ -584,6 +584,23 @@ impl SettingsController {
                             && node.direction.as_deref() == Some(direction.as_str())
                     })
                 });
+            if facts.can_read {
+                // A hint belongs to the stream that produced it. Clear it as
+                // soon as an authoritative readable projection drops that
+                // stream, so a later stream reusing the node id cannot
+                // inherit the old hint; row status and group tags stay intact.
+                for (key, row) in self.rows.iter_mut() {
+                    if row.validation_error.is_none() {
+                        continue;
+                    }
+                    let Some(node_id) = key.strip_prefix("audio.stream.volume:") else {
+                        continue;
+                    };
+                    if !facts.streams().any(|stream| stream.id == node_id) {
+                        row.validation_error = None;
+                    }
+                }
+            }
         }
     }
 
@@ -854,9 +871,10 @@ impl SettingsController {
     }
 
     pub fn save_regional_with_revision(&mut self, scope: SaveScope, expected: Option<u64>) {
+        let row_key = format!("language.save.{}", scope.id());
         let settings = self.regional.settings();
         if let Err(error) = self.formatter.validate(&settings) {
-            self.set_row_failure("language.save", "invalid_field", Some(&error.reason()));
+            self.set_row_failure(&row_key, "invalid_field", Some(&error.reason()));
             return;
         }
         let language = settings
@@ -885,9 +903,9 @@ impl SettingsController {
                 self.regional.preview_error = None;
                 self.regional.expected_login = None;
                 self.regional.expected_default = None;
-                self.set_row_saved("language.save", format!("已保存（{}）", scope.label()));
+                self.set_row_saved(&row_key, format!("已保存（{}）", scope.label()));
             }
-            Err(error) => self.set_store_failure("language.save", error),
+            Err(error) => self.set_store_failure(&row_key, error),
         }
     }
 
@@ -968,13 +986,14 @@ impl SettingsController {
     }
 
     pub fn save_appearance_with_revision(&mut self, scope: SaveScope, expected: Option<u64>) {
+        let row_key = format!("appearance.save.{}", scope.id());
         if self.appearance.wallpaper_error.is_some()
             || (!self.appearance.wallpaper.is_empty() && !readable(&self.appearance.wallpaper))
         {
             self.appearance.wallpaper_error =
                 Some("壁纸不可读，请选择其他文件；原生效值保留".into());
             self.set_row_failure(
-                "appearance.save",
+                &row_key,
                 "invalid_field",
                 Some("壁纸不可读，请选择其他文件"),
             );
@@ -1004,9 +1023,9 @@ impl SettingsController {
                 self.appearance.previewing = false;
                 self.appearance.expected_login = None;
                 self.appearance.expected_default = None;
-                self.set_row_saved("appearance.save", format!("已保存（{}）", scope.label()));
+                self.set_row_saved(&row_key, format!("已保存（{}）", scope.label()));
             }
-            Err(error) => self.set_store_failure("appearance.save", error),
+            Err(error) => self.set_store_failure(&row_key, error),
         }
     }
 
@@ -1149,14 +1168,15 @@ impl SettingsController {
     }
 
     pub fn save_dnd_with_revision(&mut self, scope: SaveScope, expected: Option<u64>) {
+        let row_key = format!("dnd.save.{}", scope.id());
         let Some(start_minute) = self.dnd.start_minute else {
             self.dnd.validation_error = Some("开始时间无效".into());
-            self.set_row_failure("dnd.save", "invalid_field", Some("开始时间无效"));
+            self.set_row_failure(&row_key, "invalid_field", Some("开始时间无效"));
             return;
         };
         let Some(end_minute) = self.dnd.end_minute else {
             self.dnd.validation_error = Some("结束时间无效".into());
-            self.set_row_failure("dnd.save", "invalid_field", Some("结束时间无效"));
+            self.set_row_failure(&row_key, "invalid_field", Some("结束时间无效"));
             return;
         };
         let plan = match DndPlan::new(
@@ -1169,7 +1189,7 @@ impl SettingsController {
             Err(error) => {
                 let reason = dnd_error_text(&error);
                 self.dnd.validation_error = Some(reason.clone());
-                self.set_row_failure("dnd.save", "invalid_field", Some(&reason));
+                self.set_row_failure(&row_key, "invalid_field", Some(&reason));
                 return;
             }
         };
@@ -1182,9 +1202,9 @@ impl SettingsController {
                 self.dnd = DndDraft::from_plan(Some(&plan));
                 self.dnd.expected_login = None;
                 self.dnd.expected_default = None;
-                self.set_row_saved("dnd.save", format!("已保存（{}）", scope.label()));
+                self.set_row_saved(&row_key, format!("已保存（{}）", scope.label()));
             }
-            Err(error) => self.set_store_failure("dnd.save", error),
+            Err(error) => self.set_store_failure(&row_key, error),
         }
     }
 
@@ -1197,15 +1217,16 @@ impl SettingsController {
     }
 
     pub fn clear_dnd_with_revision(&mut self, scope: SaveScope, expected: Option<u64>) {
+        let row_key = format!("dnd.clear.{}", scope.id());
         let revision = expected.unwrap_or_else(|| self.preferences.revision(scope));
         match self.preferences.save(scope, keys::DND_PLAN, None, revision) {
             Ok(_) => {
                 self.dnd = DndDraft::default();
                 self.dnd.expected_login = None;
                 self.dnd.expected_default = None;
-                self.set_row_saved("dnd.save", format!("已清除计划（{}）", scope.label()));
+                self.set_row_saved(&row_key, format!("已清除计划（{}）", scope.label()));
             }
-            Err(error) => self.set_store_failure("dnd.save", error),
+            Err(error) => self.set_store_failure(&row_key, error),
         }
     }
 
@@ -2146,18 +2167,59 @@ impl SettingsController {
 
     fn request_audio_stream_volume(&mut self, node_id: &str, raw: &str) {
         let row_key = format!("audio.stream.volume:{node_id}");
-        let Ok(volume) = raw.trim().parse::<i64>() else {
-            self.set_row_failure(&row_key, "invalid_field", Some("音量必须是 0–100 的整数"));
-            return;
+        let volume = match raw.trim().parse::<i64>() {
+            Ok(volume) if (0..=100).contains(&volume) => volume,
+            _ => {
+                self.reject_audio_stream_volume_input(&row_key);
+                return;
+            }
         };
-        if !(0..=100).contains(&volume) {
-            self.set_row_failure(&row_key, "invalid_field", Some("音量必须是 0–100 的整数"));
+        // A queued independent input must not overwrite a write already in
+        // flight: keeping the pending request and its whole-group tag lets the
+        // real receipt confirm and fold into the group badge (AC-37).
+        if self
+            .rows
+            .get(&row_key)
+            .is_some_and(|row| row.pending.is_some())
+        {
             return;
         }
-        self.submit_audio_stream_volume(node_id, volume);
+        let row = self.rows.entry(row_key.clone()).or_default();
+        // An independent stream write supersedes any whole-group request tag,
+        // so its outcome never folds into the group badge (AC-37).
+        row.group_request = None;
+        row.validation_error = None;
+        self.submit_audio_stream_volume(node_id, volume, None);
     }
 
-    fn submit_audio_stream_volume(&mut self, node_id: &str, volume: i64) {
+    fn reject_audio_stream_volume_input(&mut self, row_key: &str) {
+        let message = "音量必须是 0–100 的整数";
+        if self
+            .rows
+            .get(row_key)
+            .is_some_and(|row| row.pending.is_some())
+        {
+            // The in-flight request keeps its status and group tag; the
+            // validation hint sits beside the field until a valid value is
+            // submitted, and receipts do not clear it (VIS-03, AC-37).
+            self.rows
+                .entry(row_key.to_string())
+                .or_default()
+                .validation_error = Some(message.to_string());
+            return;
+        }
+        let row = self.rows.entry(row_key.to_string()).or_default();
+        row.group_request = None;
+        row.validation_error = None;
+        self.set_row_failure(row_key, "invalid_field", Some(message));
+    }
+
+    fn submit_audio_stream_volume(
+        &mut self,
+        node_id: &str,
+        volume: i64,
+        group_request: Option<&str>,
+    ) {
         let row_key = format!("audio.stream.volume:{node_id}");
         let Some(state) = self.online_state(&row_key, "audio") else {
             return;
@@ -2185,6 +2247,13 @@ impl SettingsController {
         }
         let mut values = BTreeMap::new();
         values.insert("volume".into(), Json::from(volume));
+        // Tag the row with the whole-group request id so a group badge folds
+        // only rows from the same request; an independent write carries none.
+        let row = self.rows.entry(row_key.clone()).or_default();
+        if row.pending.is_none() {
+            row.group_request = group_request.map(str::to_string);
+            row.validation_error = None;
+        }
         self.submit_service(
             &row_key,
             "audio",
@@ -2261,9 +2330,19 @@ impl SettingsController {
             self.set_row_failure(&row_key, "busy", Some("该应用可写的音频流都在等待结果"));
             return;
         }
-        self.rows.remove(&row_key);
+        // One request id for the whole group: every stream submitted here is
+        // tagged with it, so the group badge folds only this request's rows.
+        let group_request = luwe_services::util::new_request_id();
+        let group_row = self.rows.entry(row_key.clone()).or_default();
+        group_row.status = RowStatus::Idle;
+        group_row.pending = None;
+        group_row.group_request = Some(group_request.clone());
+        group_row.group_targets = eligible
+            .iter()
+            .map(|stream_id| format!("audio.stream.volume:{stream_id}"))
+            .collect();
         for stream_id in &eligible {
-            self.submit_audio_stream_volume(stream_id.as_str(), volume);
+            self.submit_audio_stream_volume(stream_id.as_str(), volume, Some(&group_request));
         }
     }
 

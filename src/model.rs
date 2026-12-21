@@ -263,6 +263,128 @@ pub enum RowStatus {
     },
 }
 
+/// Typed result attached to the row whose target and scope produced it.
+///
+/// Presentation never infers a result from helper or rejection prose; only
+/// this value decides whether a row is waiting, confirmed, rejected, failed,
+/// unknown or partially failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowOutcomeKind {
+    Loading,
+    Submitting,
+    AwaitingReadback,
+    Confirmed,
+    Saved,
+    Cleared,
+    Rejected,
+    Failed,
+    Unknown,
+    PartialFailure,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowOutcome {
+    pub target: String,
+    pub scope: String,
+    pub kind: RowOutcomeKind,
+}
+
+impl RowOutcome {
+    pub fn from_status(
+        target: impl Into<String>,
+        scope: impl Into<String>,
+        status: &RowStatus,
+    ) -> Option<Self> {
+        let kind = match status {
+            RowStatus::Idle => return None,
+            RowStatus::Loading => RowOutcomeKind::Loading,
+            RowStatus::Submitting { .. } => RowOutcomeKind::Submitting,
+            RowStatus::AwaitingReadback { .. } => RowOutcomeKind::AwaitingReadback,
+            RowStatus::Confirmed { .. } => RowOutcomeKind::Confirmed,
+            RowStatus::Saved { .. } => RowOutcomeKind::Saved,
+            RowStatus::Rejected { .. } => RowOutcomeKind::Rejected,
+            RowStatus::Failed { .. } => RowOutcomeKind::Failed,
+            RowStatus::Unknown { .. } => RowOutcomeKind::Unknown,
+        };
+        Some(Self {
+            target: target.into(),
+            scope: scope.into(),
+            kind,
+        })
+    }
+
+    pub fn partial_failure(target: impl Into<String>, scope: impl Into<String>) -> Self {
+        Self {
+            target: target.into(),
+            scope: scope.into(),
+            kind: RowOutcomeKind::PartialFailure,
+        }
+    }
+
+    /// Receipt for an explicit null write, e.g. clearing a saved plan.
+    pub fn cleared(target: impl Into<String>, scope: impl Into<String>) -> Self {
+        Self {
+            target: target.into(),
+            scope: scope.into(),
+            kind: RowOutcomeKind::Cleared,
+        }
+    }
+}
+
+pub fn combined_row_outcome(
+    target: &str,
+    scope: &str,
+    statuses: &[&RowStatus],
+) -> Option<RowOutcome> {
+    let outcomes: Vec<RowOutcome> = statuses
+        .iter()
+        .filter_map(|status| RowOutcome::from_status(target, scope, status))
+        .collect();
+    if outcomes.is_empty() {
+        return None;
+    }
+    let has = |kind: RowOutcomeKind| outcomes.iter().any(|outcome| outcome.kind == kind);
+    let waiting = if has(RowOutcomeKind::AwaitingReadback) {
+        Some(RowOutcomeKind::AwaitingReadback)
+    } else if has(RowOutcomeKind::Submitting) {
+        Some(RowOutcomeKind::Submitting)
+    } else if has(RowOutcomeKind::Loading) {
+        Some(RowOutcomeKind::Loading)
+    } else {
+        None
+    };
+    if let Some(kind) = waiting {
+        return Some(RowOutcome {
+            target: target.to_string(),
+            scope: scope.to_string(),
+            kind,
+        });
+    }
+    let saved = has(RowOutcomeKind::Saved) || has(RowOutcomeKind::Cleared);
+    let confirmed = has(RowOutcomeKind::Confirmed) || saved;
+    let rejected = has(RowOutcomeKind::Rejected);
+    let failed = has(RowOutcomeKind::Failed);
+    let unknown = has(RowOutcomeKind::Unknown);
+    let kind = if confirmed && (rejected || failed || unknown) {
+        RowOutcomeKind::PartialFailure
+    } else if rejected {
+        RowOutcomeKind::Rejected
+    } else if failed {
+        RowOutcomeKind::Failed
+    } else if unknown {
+        RowOutcomeKind::Unknown
+    } else if saved && !has(RowOutcomeKind::Confirmed) {
+        RowOutcomeKind::Saved
+    } else {
+        RowOutcomeKind::Confirmed
+    };
+    Some(RowOutcome {
+        target: target.to_string(),
+        scope: scope.to_string(),
+        kind,
+    })
+}
+
 impl RowStatus {
     pub fn business_status(&self) -> BusinessStatus {
         match self {
@@ -529,6 +651,20 @@ pub struct RowState {
     pub last_confirmed: Option<String>,
     pub status: RowStatus,
     pub pending: Option<PendingWrite>,
+    /// Input validation message shown beside the field; kept separate from
+    /// `status` so an in-flight write's state and a correctable hint can
+    /// coexist without either replacing the other (VIS-03).
+    pub validation_error: Option<String>,
+    /// Request id of the whole-group request that produced this row's current
+    /// status, or `None` for an independent write. A group badge folds only
+    /// child rows carrying the same id, so one stream's independent receipt is
+    /// never counted as the whole group being effective (AC-37).
+    pub group_request: Option<String>,
+    /// Stream row keys submitted by the whole-group request named in
+    /// `group_request`. Keeping the original target set prevents a later
+    /// permission revocation from shrinking the folded set and upgrading a
+    /// failed request to success (AC-37).
+    pub group_targets: Vec<String>,
 }
 
 impl Default for RowState {
@@ -537,6 +673,9 @@ impl Default for RowState {
             last_confirmed: None,
             status: RowStatus::Idle,
             pending: None,
+            validation_error: None,
+            group_request: None,
+            group_targets: Vec::new(),
         }
     }
 }
@@ -548,6 +687,9 @@ impl RowState {
             last_confirmed: Some(value.clone()),
             status: RowStatus::Confirmed { value },
             pending: None,
+            validation_error: None,
+            group_request: None,
+            group_targets: Vec::new(),
         }
     }
 
@@ -582,6 +724,7 @@ pub struct PageView {
     pub title: String,
     pub scope: String,
     pub controls: Vec<ControlModel>,
+    pub row_outcomes: BTreeMap<String, RowOutcome>,
 }
 
 pub fn enabled() -> Availability {

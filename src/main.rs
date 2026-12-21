@@ -5,6 +5,7 @@
 //! services facts and writes go only through the `ServicesPort`.
 
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -32,6 +33,7 @@ use luwe_settings::pages;
 use luwe_settings::preferences::{
     FileStore, MemoryStore, PreferenceStore, SettingsPreferences, UnavailableStore,
 };
+use luwe_settings::presentation::{self, RowLayout, SettingRow};
 use luwe_settings::services::{LiveServices, OfflineServices, ServicesPort};
 
 const NARROW_WIDTH: i32 = 700;
@@ -39,6 +41,7 @@ const WIDE_WINDOW_WIDTH: i32 = 1100;
 const WIDE_WINDOW_HEIGHT: i32 = 680;
 const NARROW_WINDOW_WIDTH: i32 = 360;
 const NARROW_WINDOW_HEIGHT: i32 = 620;
+const PAGE_FOCUS_NAME: &str = "focus:page-heading";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct LaunchOptions {
@@ -128,7 +131,7 @@ fn build_window(application: &Application, force_narrow: bool) {
     let window_for_focus = window.downgrade();
     glib::idle_add_local_once(move || {
         if let Some(window) = window_for_focus.upgrade() {
-            focus_named(&window, "focus:heading");
+            focus_named(&window, PAGE_FOCUS_NAME);
         }
     });
 
@@ -197,15 +200,15 @@ fn build_window(application: &Application, force_narrow: bool) {
             if after_categories {
                 Some(format!("focus:action:nav:{}", after_page.id()))
             } else {
-                Some("focus:heading".to_string())
+                Some(PAGE_FOCUS_NAME.to_string())
             }
         } else if before_page != after_page {
-            Some("focus:heading".to_string())
+            Some(PAGE_FOCUS_NAME.to_string())
         } else {
             None
         };
         if changed {
-            let focused_before = focused_name(&window_tick);
+            let focused_before = focused_name(window_tick.upcast_ref::<gtk4::Window>());
             ui_tick.borrow_mut().render(
                 &controller_tick.borrow(),
                 &window_tick,
@@ -286,14 +289,13 @@ struct BoundControls {
 }
 
 impl BoundControls {
-    fn sync(
+    fn sync_models(
         &mut self,
-        container: &GtkBox,
         models: Vec<ControlModel>,
         controller: &SettingsController,
         revision: i64,
         ui_events: &Rc<RefCell<Vec<UserEvent>>>,
-    ) {
+    ) -> Vec<BoundView> {
         let tokens = controller.display_tokens();
         let accessibility = controller.accessibility_preferences();
         let mut next = Vec::with_capacity(models.len());
@@ -353,33 +355,22 @@ impl BoundControls {
                 }
                 None => match Control::bind(model, tokens.clone(), accessibility.clone(), revision)
                 {
-                    Ok(view) => {
-                        container.append(view.widget());
-                        next.push(BoundView {
-                            id,
-                            view,
-                            live_search,
-                            search_connected: false,
-                            field_state: next_field_state,
-                            tokens: tokens.clone(),
-                            accessibility: accessibility.clone(),
-                        });
-                    }
+                    Ok(view) => next.push(BoundView {
+                        id,
+                        view,
+                        live_search,
+                        search_connected: false,
+                        field_state: next_field_state,
+                        tokens: tokens.clone(),
+                        accessibility: accessibility.clone(),
+                    }),
                     Err(error) => eprintln!("control bind failed: {error}"),
                 },
             }
         }
-        for obsolete in existing.into_iter().flatten() {
-            container.remove(obsolete.view.widget());
-        }
-        place_children_in_order(
-            container,
-            &next
-                .iter()
-                .map(|bound| bound.view.widget().clone())
-                .collect::<Vec<_>>(),
-        );
-        for bound in &mut next {
+        let obsolete = existing.into_iter().flatten().collect();
+        self.views = next;
+        for bound in &mut self.views {
             if !bound.live_search || bound.search_connected {
                 continue;
             }
@@ -401,7 +392,44 @@ impl BoundControls {
             });
             bound.search_connected = true;
         }
-        self.views = next;
+        obsolete
+    }
+
+    fn sync(
+        &mut self,
+        container: &GtkBox,
+        models: Vec<ControlModel>,
+        controller: &SettingsController,
+        revision: i64,
+        ui_events: &Rc<RefCell<Vec<UserEvent>>>,
+    ) {
+        let obsolete = self.sync_models(models, controller, revision, ui_events);
+        for bound in &self.views {
+            if bound.view.widget().parent().is_none() {
+                container.append(bound.view.widget());
+            }
+        }
+        for bound in obsolete {
+            if bound.view.widget().parent().as_ref() == Some(container.upcast_ref()) {
+                container.remove(bound.view.widget());
+            } else {
+                detach_widget(bound.view.widget());
+            }
+        }
+        place_children_in_order(
+            container,
+            &self
+                .views
+                .iter()
+                .map(|bound| bound.view.widget().clone())
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    fn clear(&mut self) {
+        for bound in self.views.drain(..) {
+            detach_widget(bound.view.widget());
+        }
     }
 
     fn drain_events(&self) -> Vec<UserEvent> {
@@ -419,6 +447,590 @@ impl BoundControls {
     }
 }
 
+const ROW_STATE_CLASSES: [&str; 8] = [
+    "settings-row-disabled",
+    "settings-row-readonly",
+    "settings-row-waiting",
+    "settings-row-rejected",
+    "settings-row-partial",
+    "settings-row-failed",
+    "settings-row-unknown",
+    "settings-row-success",
+];
+
+struct GroupWidget {
+    key: String,
+    root: GtkBox,
+    heading: Label,
+    card: GtkBox,
+}
+
+impl GroupWidget {
+    fn new(key: String, title: &str) -> Self {
+        let root = GtkBox::new(Orientation::Vertical, presentation::GROUP_HEADING_GAP);
+        root.add_css_class("settings-group");
+        root.set_hexpand(true);
+        root.set_halign(gtk4::Align::Fill);
+
+        let heading = Label::new(Some(title));
+        heading.add_css_class("settings-group-title");
+        heading.set_wrap(true);
+        heading.set_xalign(0.0);
+        heading.set_halign(gtk4::Align::Start);
+        heading.set_accessible_role(gtk4::AccessibleRole::Heading);
+
+        let card = GtkBox::new(Orientation::Vertical, 0);
+        card.add_css_class("settings-group-card");
+        card.set_hexpand(true);
+        card.set_halign(gtk4::Align::Fill);
+
+        root.append(&heading);
+        root.append(&card);
+        Self {
+            key,
+            root,
+            heading,
+            card,
+        }
+    }
+
+    fn set_title(&self, title: &str) {
+        if self.heading.text().as_str() != title {
+            self.heading.set_text(title);
+        }
+    }
+}
+
+struct RowWidget {
+    layout: RowLayout,
+    root: GtkBox,
+    labels: Option<GtkBox>,
+    title: Option<Label>,
+    scope: Option<Label>,
+    badge: Option<Label>,
+    control_box: GtkBox,
+}
+
+impl RowWidget {
+    fn new(layout: RowLayout) -> Self {
+        let root = GtkBox::new(
+            match layout {
+                RowLayout::Notice => Orientation::Vertical,
+                RowLayout::SplitAction | RowLayout::Property | RowLayout::Control => {
+                    Orientation::Horizontal
+                }
+            },
+            presentation::ROW_HORIZONTAL_SPACING,
+        );
+        root.add_css_class("settings-setting-row");
+        root.set_hexpand(true);
+        root.set_halign(gtk4::Align::Fill);
+        root.set_valign(gtk4::Align::Start);
+        root.set_size_request(-1, presentation::ROW_MIN_HEIGHT);
+
+        let control_box = GtkBox::new(Orientation::Vertical, 0);
+        control_box.add_css_class("settings-row-control");
+
+        match layout {
+            RowLayout::SplitAction => {
+                root.add_css_class("settings-row-split");
+                let labels = GtkBox::new(Orientation::Vertical, 4);
+                labels.add_css_class("settings-row-labels");
+                labels.set_hexpand(true);
+                labels.set_halign(gtk4::Align::Fill);
+                labels.set_valign(gtk4::Align::Center);
+
+                labels.set_focusable(true);
+                labels.set_accessible_role(gtk4::AccessibleRole::Heading);
+
+                let title = Label::new(Some(""));
+                title.add_css_class("settings-row-title");
+                title.set_wrap(true);
+                title.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                title.set_xalign(0.0);
+                title.set_halign(gtk4::Align::Start);
+
+                let scope = Label::new(Some(""));
+                scope.add_css_class("settings-row-scope");
+                scope.set_wrap(true);
+                scope.set_xalign(0.0);
+                scope.set_halign(gtk4::Align::Start);
+                scope.set_visible(false);
+
+                let badge = Label::new(Some(""));
+                badge.add_css_class("settings-row-state");
+                badge.set_wrap(false);
+                badge.set_xalign(0.0);
+                badge.set_halign(gtk4::Align::Start);
+                badge.set_visible(false);
+
+                labels.append(&title);
+                labels.append(&scope);
+                labels.append(&badge);
+                control_box.set_hexpand(false);
+                control_box.set_halign(gtk4::Align::End);
+                control_box.set_valign(gtk4::Align::Center);
+                root.append(&labels);
+                root.append(&control_box);
+                Self {
+                    layout,
+                    root,
+                    labels: Some(labels),
+                    title: Some(title),
+                    scope: Some(scope),
+                    badge: Some(badge),
+                    control_box,
+                }
+            }
+            RowLayout::Property => {
+                root.add_css_class("settings-row-property");
+                let labels = GtkBox::new(Orientation::Vertical, 4);
+                labels.add_css_class("settings-row-labels");
+                labels.set_hexpand(true);
+                labels.set_halign(gtk4::Align::Fill);
+                labels.set_valign(gtk4::Align::Center);
+
+                labels.set_focusable(true);
+                labels.set_accessible_role(gtk4::AccessibleRole::Heading);
+
+                let title = Label::new(Some(""));
+                title.add_css_class("settings-row-title");
+                title.set_wrap(true);
+                title.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                title.set_xalign(0.0);
+                title.set_halign(gtk4::Align::Start);
+
+                let scope = Label::new(Some(""));
+                scope.add_css_class("settings-row-scope");
+                scope.set_wrap(true);
+                scope.set_xalign(0.0);
+                scope.set_halign(gtk4::Align::Start);
+                scope.set_visible(false);
+
+                let badge = Label::new(Some(""));
+                badge.add_css_class("settings-row-state");
+                badge.set_wrap(false);
+                badge.set_xalign(0.0);
+                badge.set_halign(gtk4::Align::Start);
+                badge.set_visible(false);
+
+                labels.append(&title);
+                labels.append(&scope);
+                labels.append(&badge);
+                control_box.set_hexpand(false);
+                control_box.set_halign(gtk4::Align::End);
+                control_box.set_valign(gtk4::Align::Center);
+                root.append(&labels);
+                root.append(&control_box);
+                Self {
+                    layout,
+                    root,
+                    labels: Some(labels),
+                    title: Some(title),
+                    scope: Some(scope),
+                    badge: Some(badge),
+                    control_box,
+                }
+            }
+            RowLayout::Control => {
+                root.add_css_class("settings-row-stacked");
+                control_box.set_hexpand(true);
+                control_box.set_halign(gtk4::Align::Fill);
+                control_box.set_valign(gtk4::Align::Start);
+
+                let badge = Label::new(Some(""));
+                badge.add_css_class("settings-row-state");
+                badge.set_wrap(false);
+                badge.set_xalign(1.0);
+                badge.set_halign(gtk4::Align::End);
+                badge.set_valign(gtk4::Align::Start);
+                badge.set_visible(false);
+
+                root.append(&control_box);
+                root.append(&badge);
+                Self {
+                    layout,
+                    root,
+                    labels: None,
+                    title: None,
+                    scope: None,
+                    badge: Some(badge),
+                    control_box,
+                }
+            }
+            RowLayout::Notice => {
+                root.add_css_class("settings-row-notice");
+                control_box.set_hexpand(true);
+                control_box.set_halign(gtk4::Align::Fill);
+                root.append(&control_box);
+                Self {
+                    layout,
+                    root,
+                    labels: None,
+                    title: None,
+                    scope: None,
+                    badge: None,
+                    control_box,
+                }
+            }
+        }
+    }
+
+    fn update(&mut self, row: &SettingRow, narrow: bool) {
+        // The row labels box is the host-side focus-return target when the
+        // SDK view's own heading stays hidden (S4): a GtkLabel cannot take
+        // focus, so the focusable labels box carries the row title.
+        if let Some(labels) = &self.labels {
+            labels.set_widget_name(&format!("focus:row-title:{}", row.control_id));
+            let label = row.title.as_deref().unwrap_or("");
+            labels.update_property(&[Property::Label(label)]);
+        }
+        if let Some(title) = &self.title {
+            title.set_text(row.title.as_deref().unwrap_or(""));
+        }
+        if let Some(scope) = &self.scope {
+            scope.set_text(row.scope.as_deref().unwrap_or(""));
+            scope.set_visible(row.scope.is_some());
+        }
+        if let Some(badge) = &self.badge {
+            match row.state_text {
+                Some(text) => {
+                    if badge.text().as_str() != text {
+                        badge.set_text(text);
+                    }
+                    badge.set_visible(true);
+                }
+                None => badge.set_visible(false),
+            }
+        }
+        for class in ROW_STATE_CLASSES {
+            self.root.remove_css_class(class);
+        }
+        if let Some(class) = row.state.css_class() {
+            self.root.add_css_class(class);
+        }
+        self.set_narrow(narrow);
+    }
+
+    fn set_narrow(&self, narrow: bool) {
+        match self.layout {
+            RowLayout::SplitAction | RowLayout::Property => {
+                self.root.set_orientation(if narrow {
+                    Orientation::Vertical
+                } else {
+                    Orientation::Horizontal
+                });
+                self.root.set_spacing(if narrow {
+                    presentation::ROW_VERTICAL_SPACING
+                } else {
+                    presentation::ROW_HORIZONTAL_SPACING
+                });
+                self.control_box.set_hexpand(narrow);
+                self.control_box.set_halign(if narrow {
+                    gtk4::Align::Fill
+                } else {
+                    gtk4::Align::End
+                });
+                self.control_box.set_valign(if narrow {
+                    gtk4::Align::Start
+                } else {
+                    gtk4::Align::Center
+                });
+                if let Some(labels) = &self.labels {
+                    labels.set_valign(if narrow {
+                        gtk4::Align::Start
+                    } else {
+                        gtk4::Align::Center
+                    });
+                }
+            }
+            RowLayout::Control => {
+                self.root.set_orientation(if narrow {
+                    Orientation::Vertical
+                } else {
+                    Orientation::Horizontal
+                });
+                self.root.set_spacing(if narrow {
+                    presentation::ROW_VERTICAL_SPACING
+                } else {
+                    presentation::ROW_HORIZONTAL_SPACING
+                });
+                if let Some(badge) = &self.badge {
+                    badge.set_halign(if narrow {
+                        gtk4::Align::Start
+                    } else {
+                        gtk4::Align::End
+                    });
+                    badge.set_xalign(if narrow { 0.0 } else { 1.0 });
+                }
+            }
+            RowLayout::Notice => {}
+        }
+    }
+
+    fn set_edge_classes(&self, first: bool, last: bool) {
+        if first {
+            self.root.add_css_class("settings-row-first");
+        } else {
+            self.root.remove_css_class("settings-row-first");
+        }
+        if last {
+            self.root.add_css_class("settings-row-last");
+        } else {
+            self.root.remove_css_class("settings-row-last");
+        }
+    }
+
+    fn attach_control(&self, widget: &gtk4::Widget) {
+        if widget.parent().as_ref() == Some(self.control_box.upcast_ref()) {
+            if matches!(self.layout, RowLayout::Property) {
+                self.hide_sdk_duplicate_labels(widget);
+            }
+            return;
+        }
+        if widget.parent().is_some() {
+            widget.unparent();
+        }
+        self.control_box.append(widget);
+        if matches!(self.layout, RowLayout::Property) {
+            self.hide_sdk_duplicate_labels(widget);
+        }
+    }
+
+    /// Property rows present the control's name and scope in the host labels
+    /// box, so the SDK view's own heading and scope helper would duplicate
+    /// them on the value side. Suppress those two nodes; the value, editor or
+    /// selection and their reasons stay in the SDK view.
+    fn hide_sdk_duplicate_labels(&self, widget: &gtk4::Widget) {
+        let Some(heading) = find_widget_by_name(widget, "focus:heading") else {
+            return;
+        };
+        heading.set_visible(false);
+        // The SDK's own focus fallback must not land on the hidden heading;
+        // the host row title carries the equivalent focusable entry (S4).
+        heading.set_focusable(false);
+        let Some(scope_text) = self
+            .scope
+            .as_ref()
+            .map(|scope| scope.text().to_string())
+            .filter(|text| !text.is_empty())
+        else {
+            return;
+        };
+        if let Some(helper) = find_first_secondary_label(widget, &scope_text) {
+            helper.set_visible(false);
+        }
+    }
+
+    fn detach_control(&self) {
+        while let Some(child) = self.control_box.first_child() {
+            child.unparent();
+        }
+    }
+}
+
+#[derive(Default)]
+struct GroupedControls {
+    views: BoundControls,
+    groups: Vec<GroupWidget>,
+    rows: BTreeMap<String, RowWidget>,
+}
+
+impl GroupedControls {
+    fn set_narrow(&mut self, narrow: bool) {
+        for row in self.rows.values() {
+            row.set_narrow(narrow);
+        }
+    }
+
+    fn clear(&mut self) {
+        for row in self.rows.values() {
+            row.detach_control();
+        }
+        for row in self.rows.values() {
+            detach_widget(row.root.upcast_ref());
+        }
+        self.rows.clear();
+        for group in self.groups.drain(..) {
+            detach_widget(group.root.upcast_ref());
+        }
+        self.views.clear();
+    }
+
+    fn drain_events(&self) -> Vec<UserEvent> {
+        self.views.drain_events()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sync(
+        &mut self,
+        groups_box: &GtkBox,
+        dialog_parent: &GtkBox,
+        page: PageId,
+        models: Vec<ControlModel>,
+        outcomes: &BTreeMap<String, luwe_settings::model::RowOutcome>,
+        controller: &SettingsController,
+        revision: i64,
+        ui_events: &Rc<RefCell<Vec<UserEvent>>>,
+        narrow: bool,
+    ) {
+        let sections = presentation::page_sections_with_outcomes(page, &models, outcomes);
+        let obsolete = self
+            .views
+            .sync_models(models, controller, revision, ui_events);
+        for bound in obsolete {
+            detach_widget(bound.view.widget());
+        }
+
+        let mut desired_group_keys = BTreeSet::new();
+        let mut desired_row_ids = BTreeSet::new();
+        for group in &sections.groups {
+            desired_group_keys.insert(group.key.clone());
+            let group_index = self.ensure_group(group);
+            let card = self.groups[group_index].card.clone();
+
+            for row in &group.rows {
+                desired_row_ids.insert(row.control_id.clone());
+                let layout_changed = self
+                    .rows
+                    .get(&row.control_id)
+                    .is_some_and(|widget| widget.layout != row.layout);
+                if layout_changed {
+                    if let Some(old) = self.rows.remove(&row.control_id) {
+                        old.detach_control();
+                    }
+                }
+                if !self.rows.contains_key(&row.control_id) {
+                    self.rows
+                        .insert(row.control_id.clone(), RowWidget::new(row.layout));
+                }
+                if let Some(widget) = self.rows.get_mut(&row.control_id) {
+                    widget.update(row, narrow);
+                }
+                if let Some(bound) = self
+                    .views
+                    .views
+                    .iter()
+                    .find(|bound| bound.id == row.control_id)
+                {
+                    if let Some(widget) = self.rows.get(&row.control_id) {
+                        widget.attach_control(bound.view.widget());
+                    }
+                }
+            }
+
+            let desired_rows: Vec<gtk4::Widget> = group
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    self.rows
+                        .get(&row.control_id)
+                        .map(|widget| widget.root.clone().upcast::<gtk4::Widget>())
+                })
+                .collect();
+            for widget in &desired_rows {
+                ensure_child(&card, widget);
+            }
+            place_children_in_order(&card, &desired_rows);
+        }
+
+        for group in &sections.groups {
+            let Some(group_widget) = self.groups.iter().find(|widget| widget.key == group.key)
+            else {
+                continue;
+            };
+            let count = group.rows.len();
+            for (index, row) in group.rows.iter().enumerate() {
+                if let Some(widget) = self.rows.get(&row.control_id) {
+                    widget.set_edge_classes(index == 0, index + 1 == count);
+                }
+            }
+            let card = group_widget.card.clone();
+            let rows: Vec<gtk4::Widget> = group
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    self.rows
+                        .get(&row.control_id)
+                        .map(|widget| widget.root.clone().upcast::<gtk4::Widget>())
+                })
+                .collect();
+            place_children_in_order(&card, &rows);
+            ensure_child(groups_box, group_widget.root.upcast_ref());
+        }
+
+        let stale_rows: Vec<String> = self
+            .rows
+            .keys()
+            .filter(|id| !desired_row_ids.contains(*id))
+            .cloned()
+            .collect();
+        for id in stale_rows {
+            if let Some(row) = self.rows.remove(&id) {
+                row.detach_control();
+                detach_widget(row.root.upcast_ref());
+            }
+        }
+
+        let stale_groups: Vec<String> = self
+            .groups
+            .iter()
+            .filter(|group| !desired_group_keys.contains(&group.key))
+            .map(|group| group.key.clone())
+            .collect();
+        for key in stale_groups {
+            if let Some(index) = self.groups.iter().position(|group| group.key == key) {
+                let group = self.groups.remove(index);
+                detach_widget(group.root.upcast_ref());
+            }
+        }
+        let mut ordered_groups = Vec::with_capacity(self.groups.len());
+        for group in &sections.groups {
+            if let Some(index) = self
+                .groups
+                .iter()
+                .position(|existing| existing.key == group.key)
+            {
+                ordered_groups.push(self.groups.remove(index));
+            }
+        }
+        self.groups = ordered_groups;
+
+        let group_roots: Vec<gtk4::Widget> = self
+            .groups
+            .iter()
+            .map(|group| group.root.clone().upcast::<gtk4::Widget>())
+            .collect();
+        place_children_in_order(groups_box, &group_roots);
+
+        if let Some(dialog) = &sections.dialog {
+            if let Some(bound) = self
+                .views
+                .views
+                .iter()
+                .find(|bound| bound.id == dialog.control_id().as_str())
+            {
+                ensure_child(dialog_parent, bound.view.widget());
+            }
+        }
+    }
+
+    fn ensure_group(&mut self, group: &presentation::SettingGroup) -> usize {
+        if let Some(index) = self
+            .groups
+            .iter()
+            .position(|existing| existing.key == group.key)
+        {
+            self.groups[index].set_title(&group.title);
+            index
+        } else {
+            self.groups
+                .push(GroupWidget::new(group.key.clone(), &group.title));
+            self.groups.len() - 1
+        }
+    }
+}
+
 struct WindowUi {
     root: GtkBox,
     sidebar_scroller: ScrolledWindow,
@@ -432,8 +1044,12 @@ struct WindowUi {
     sample_preview_visible: bool,
     sample_preview_state: Option<SamplePreview>,
     controls_box: GtkBox,
+    groups_box: GtkBox,
+    categories_box: GtkBox,
     sidebar_controls: BoundControls,
-    content_controls: BoundControls,
+    category_controls: BoundControls,
+    content_controls: GroupedControls,
+    showing_categories: bool,
     ui_events: Rc<RefCell<Vec<UserEvent>>>,
     revision: i64,
     dialog_open: bool,
@@ -475,7 +1091,7 @@ impl WindowUi {
 
         let title_box = GtkBox::new(Orientation::Horizontal, 0);
         title_box.set_focusable(true);
-        title_box.set_widget_name("focus:heading");
+        title_box.set_widget_name(PAGE_FOCUS_NAME);
         title_box.set_accessible_role(gtk4::AccessibleRole::Heading);
         title_box.add_css_class("settings-title-box");
         let title_label = Label::new(Some(""));
@@ -499,9 +1115,23 @@ impl WindowUi {
         sample_preview.set_focusable(false);
         sample_preview.set_visible(false);
 
-        let controls_box = GtkBox::new(Orientation::Vertical, 8);
+        let controls_box = GtkBox::new(Orientation::Vertical, 0);
         controls_box.set_hexpand(true);
         controls_box.set_halign(gtk4::Align::Fill);
+
+        let groups_box = GtkBox::new(Orientation::Vertical, presentation::GROUP_GAP);
+        groups_box.add_css_class("settings-groups");
+        groups_box.set_hexpand(true);
+        groups_box.set_halign(gtk4::Align::Fill);
+
+        let categories_box = GtkBox::new(Orientation::Vertical, 8);
+        categories_box.add_css_class("settings-categories");
+        categories_box.set_hexpand(true);
+        categories_box.set_halign(gtk4::Align::Fill);
+        categories_box.set_visible(false);
+
+        controls_box.append(&groups_box);
+        controls_box.append(&categories_box);
 
         content.append(&title_box);
         content.append(&scope_label);
@@ -523,8 +1153,12 @@ impl WindowUi {
             sample_preview_visible: false,
             sample_preview_state: None,
             controls_box,
+            groups_box,
+            categories_box,
             sidebar_controls: BoundControls::default(),
-            content_controls: BoundControls::default(),
+            category_controls: BoundControls::default(),
+            content_controls: GroupedControls::default(),
+            showing_categories: false,
             ui_events: Rc::new(RefCell::new(Vec::new())),
             revision: 0,
             dialog_open: false,
@@ -535,6 +1169,7 @@ impl WindowUi {
     fn drain_events(&self) -> Vec<UserEvent> {
         let mut events: Vec<UserEvent> = self.ui_events.borrow_mut().drain(..).collect();
         events.extend(self.sidebar_controls.drain_events());
+        events.extend(self.category_controls.drain_events());
         events.extend(self.content_controls.drain_events());
         events
     }
@@ -578,6 +1213,7 @@ impl WindowUi {
             self.content.set_margin_start(24);
             self.content.set_margin_end(24);
         }
+        self.content_controls.set_narrow(narrow);
     }
 
     fn apply_shell_classes(&self, controller: &SettingsController, window: &ApplicationWindow) {
@@ -632,6 +1268,12 @@ impl WindowUi {
         }
         self.dialog_open = dialog_present;
 
+        // Remember which row title owns the focused widget before the sync
+        // may rebuild or remove it: when the previously focused editor or
+        // option is gone, focus must return to the visible owning title (S4).
+        let focused_widget_before = GtkWindowExt::focus(window.upcast_ref::<gtk4::Window>());
+        let row_title_before = focused_row_title(window.upcast_ref::<gtk4::Window>());
+
         let sidebar_models = if narrow {
             let (label, action) = if controller.categories_open() {
                 (
@@ -664,13 +1306,40 @@ impl WindowUi {
             .update_property(&[Property::Label(view.title.as_str())]);
         self.title_label.set_text(&view.title);
         self.scope_label.set_text(&view.scope);
-        self.content_controls.sync(
-            &self.controls_box,
-            view.controls,
-            controller,
-            revision,
-            &self.ui_events,
-        );
+        let categories_open = narrow && controller.categories_open();
+        if categories_open != self.showing_categories {
+            if categories_open {
+                self.content_controls.clear();
+                self.groups_box.set_visible(false);
+                self.categories_box.set_visible(true);
+            } else {
+                self.category_controls.clear();
+                self.categories_box.set_visible(false);
+                self.groups_box.set_visible(true);
+            }
+            self.showing_categories = categories_open;
+        }
+        if categories_open {
+            self.category_controls.sync(
+                &self.categories_box,
+                view.controls,
+                controller,
+                revision,
+                &self.ui_events,
+            );
+        } else {
+            self.content_controls.sync(
+                &self.groups_box,
+                &self.controls_box,
+                view.page,
+                view.controls,
+                &view.row_outcomes,
+                controller,
+                revision,
+                &self.ui_events,
+                narrow,
+            );
+        }
         if let Some(root) = window.child() {
             use_word_char_wrap(&root);
         }
@@ -694,13 +1363,29 @@ impl WindowUi {
                         focus_named(&window, &name)
                     };
                     if !focused {
-                        focus_named(&window, "focus:heading");
+                        focus_named(&window, PAGE_FOCUS_NAME);
                     }
                 }
             });
         } else if let Some(name) = focused_before {
-            if GtkWindowExt::focus(window).is_none() && !focus_named(window, name) {
-                focus_named(window, "focus:heading");
+            // A widget that is still attached, visible and focused keeps the
+            // focus: re-finding it by name can land on a same-named widget in
+            // an earlier subtree (S4).
+            if focused_widget_before.as_ref().is_some_and(|widget| {
+                focus_is_still_valid(window.upcast_ref::<gtk4::Window>(), widget)
+            }) {
+                return;
+            }
+            let root = window.child();
+            let restored = root.as_ref().is_some_and(|root| {
+                restore_focus_after_sync(
+                    root.upcast_ref::<gtk4::Widget>(),
+                    name,
+                    row_title_before.as_deref(),
+                )
+            });
+            if !restored {
+                focus_named(window, PAGE_FOCUS_NAME);
             }
         }
     }
@@ -925,8 +1610,16 @@ fn has_confirmation_dialog(controls: &[ControlModel]) -> bool {
 fn confirmation_focus_target(trigger_focus: Option<&str>) -> String {
     trigger_focus
         .filter(|name| !name.is_empty())
-        .unwrap_or("focus:heading")
+        .unwrap_or(PAGE_FOCUS_NAME)
         .to_string()
+}
+
+fn focus_is_still_valid(window: &gtk4::Window, widget: &gtk4::Widget) -> bool {
+    GtkWindowExt::focus(window).as_ref() == Some(widget)
+        && widget.root().is_some()
+        && widget.is_mapped()
+        && widget.is_visible()
+        && widget.is_sensitive()
 }
 
 fn live_search_widget_matches(
@@ -965,7 +1658,39 @@ fn focus_named(window: &ApplicationWindow, name: &str) -> bool {
 }
 
 fn focus_named_in(root: &gtk4::Widget, name: &str) -> bool {
-    find_widget_by_name(root, name).is_some_and(|widget| widget.grab_focus())
+    // Hidden nodes never receive focus: the host row title replaces the
+    // hidden SDK heading as the visible fallback (S4).
+    find_widget_by_name(root, name)
+        .filter(|widget| widget.is_visible() && widget.is_sensitive())
+        .is_some_and(|widget| widget.grab_focus())
+}
+
+/// When a rebuild drops the previously focused editor or option, prefer the
+/// equivalent entry, then the row's visible title (S4). Returns `false` when
+/// neither exists so the caller can fall back to the page heading.
+fn restore_focus_after_sync(
+    root: &gtk4::Widget,
+    focused_before: &str,
+    row_title: Option<&str>,
+) -> bool {
+    if focus_named_in(root, focused_before) {
+        return true;
+    }
+    row_title.is_some_and(|title| focus_named_in(root, title))
+}
+
+fn find_widget_by_name_prefix(widget: &gtk4::Widget, prefix: &str) -> Option<gtk4::Widget> {
+    if widget.widget_name().starts_with(prefix) {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(candidate) = child {
+        if let Some(found) = find_widget_by_name_prefix(&candidate, prefix) {
+            return Some(found);
+        }
+        child = candidate.next_sibling();
+    }
+    None
 }
 
 fn find_widget_by_name(widget: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
@@ -975,6 +1700,24 @@ fn find_widget_by_name(widget: &gtk4::Widget, name: &str) -> Option<gtk4::Widget
     let mut child = widget.first_child();
     while let Some(candidate) = child {
         if let Some(found) = find_widget_by_name(&candidate, name) {
+            return Some(found);
+        }
+        child = candidate.next_sibling();
+    }
+    None
+}
+
+fn find_first_secondary_label(widget: &gtk4::Widget, text: &str) -> Option<gtk4::Widget> {
+    if widget.has_css_class("luwe-secondary") {
+        if let Ok(label) = widget.clone().downcast::<Label>() {
+            if label.text().as_str() == text {
+                return Some(widget.clone());
+            }
+        }
+    }
+    let mut child = widget.first_child();
+    while let Some(candidate) = child {
+        if let Some(found) = find_first_secondary_label(&candidate, text) {
             return Some(found);
         }
         child = candidate.next_sibling();
@@ -1007,6 +1750,20 @@ fn child_index(container: &GtkBox, widget: &gtk4::Widget) -> Option<usize> {
         child = candidate.next_sibling();
     }
     None
+}
+
+fn detach_widget(widget: &gtk4::Widget) {
+    if widget.parent().is_some() {
+        widget.unparent();
+    }
+}
+
+fn ensure_child(container: &GtkBox, widget: &gtk4::Widget) {
+    if widget.parent().as_ref() == Some(container.upcast_ref()) {
+        return;
+    }
+    detach_widget(widget);
+    container.append(widget);
 }
 
 // Moving a focused control out of the container clears focus and interrupts
@@ -1075,14 +1832,35 @@ fn restore_entry(
     });
 }
 
-fn focused_name(window: &ApplicationWindow) -> Option<String> {
-    let widget = GtkWindowExt::focus(window)?;
-    let name = widget.widget_name();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name.to_string())
+fn focused_name(window: &gtk4::Window) -> Option<String> {
+    let mut widget = GtkWindowExt::focus(window)?;
+    // The focused widget may be an inner node (e.g. an entry's GtkText) with
+    // only its class name; walk up to the nearest focus-keyed ancestor so the
+    // restore targets the equivalent control, not an arbitrary same-class node.
+    loop {
+        let name = widget.widget_name();
+        if name.contains(':') {
+            return Some(name.to_string());
+        }
+        widget = widget.parent()?;
     }
+}
+
+/// The host row title that owns the currently focused widget, when that
+/// widget sits inside a setting row. The SDK view's own `focus:heading` stays
+/// hidden on property rows, so this is the visible owning title focus must
+/// return to when the previously focused editor or option is gone (S4).
+fn focused_row_title(window: &gtk4::Window) -> Option<String> {
+    let focused = GtkWindowExt::focus(window)?;
+    let mut ancestor = focused.clone();
+    while let Some(parent) = ancestor.parent() {
+        ancestor = parent;
+        if ancestor.has_css_class("settings-setting-row") {
+            return find_widget_by_name_prefix(&ancestor, "focus:row-title:")
+                .map(|title| title.widget_name().to_string());
+        }
+    }
+    None
 }
 
 // SDK labels wrap at word boundaries only; unbroken service error identifiers
@@ -1164,6 +1942,108 @@ headerbar.settings-hc windowcontrols button {
 }
 .settings-scope {
   font-size: 13px;
+}
+.settings-groups {
+  margin-top: 4px;
+}
+.settings-group-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: #1B1B1F;
+}
+.settings-group-card {
+  background-color: #FFFFFF;
+  border-radius: 12px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D7DCE8;
+}
+.settings-setting-row {
+  min-height: 48px;
+  padding: 12px 16px;
+  border-radius: 8px;
+  border-bottom-width: 1px;
+  border-bottom-style: solid;
+  border-bottom-color: #D7DCE8;
+}
+.settings-setting-row.settings-row-first {
+  border-top-left-radius: 12px;
+  border-top-right-radius: 12px;
+}
+.settings-setting-row.settings-row-last {
+  border-bottom-left-radius: 12px;
+  border-bottom-right-radius: 12px;
+  border-bottom-width: 0;
+}
+.settings-row-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #1B1B1F;
+}
+.settings-row-scope {
+  font-size: 13px;
+  color: #5D6470;
+}
+.settings-row-state {
+  font-size: 12px;
+  font-weight: 600;
+  color: #5D6470;
+}
+.settings-setting-row.settings-row-disabled {
+  background-color: #F8F9FC;
+  border-width: 1px;
+  border-style: dashed;
+  border-color: #D7DCE8;
+}
+.settings-row-disabled .settings-row-title,
+.settings-row-disabled .settings-row-scope {
+  color: #5D6470;
+}
+.settings-setting-row.settings-row-readonly {
+  background-color: #F8F9FC;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D7DCE8;
+}
+.settings-setting-row.settings-row-waiting {
+  background-color: #FFF4D6;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #D7DCE8;
+}
+.settings-setting-row.settings-row-waiting .settings-row-state {
+  color: #1B1B1F;
+}
+.settings-setting-row.settings-row-rejected,
+.settings-setting-row.settings-row-failed,
+.settings-setting-row.settings-row-unknown {
+  background-color: #FFEBED;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #B3261E;
+}
+.settings-setting-row.settings-row-rejected .settings-row-state,
+.settings-setting-row.settings-row-failed .settings-row-state,
+.settings-setting-row.settings-row-unknown .settings-row-state {
+  color: #B3261E;
+}
+.settings-setting-row.settings-row-partial {
+  background-color: #FFF4D6;
+  border-width: 2px;
+  border-style: solid;
+  border-color: #B3261E;
+}
+.settings-setting-row.settings-row-partial .settings-row-state {
+  color: #B3261E;
+}
+.settings-setting-row.settings-row-success {
+  background-color: #FFFFFF;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #087F5B;
+}
+.settings-setting-row.settings-row-success .settings-row-state {
+  color: #087F5B;
 }
 .settings-sample-preview {
   margin-bottom: 8px;
@@ -1328,6 +2208,60 @@ headerbar.settings-hc windowcontrols button {
 .settings-dark .settings-scope {
   color: #C4C7CC;
 }
+.settings-dark .settings-group-card {
+  background-color: #2B2D31;
+  border-color: #4A4D54;
+}
+.settings-dark .settings-group-title,
+.settings-dark .settings-row-title {
+  color: #F5F5F5;
+}
+.settings-dark .settings-row-scope,
+.settings-dark .settings-row-state {
+  color: #C4C7CC;
+}
+.settings-dark .settings-setting-row {
+  border-bottom-color: #4A4D54;
+}
+.settings-dark .settings-setting-row.settings-row-disabled,
+.settings-dark .settings-setting-row.settings-row-readonly {
+  background-color: #202124;
+  border-color: #4A4D54;
+}
+.settings-dark .settings-row-disabled .settings-row-title,
+.settings-dark .settings-row-disabled .settings-row-scope {
+  color: #C4C7CC;
+}
+.settings-dark .settings-setting-row.settings-row-waiting {
+  background-color: #4D4024;
+  border-color: #4A4D54;
+}
+.settings-dark .settings-setting-row.settings-row-waiting .settings-row-state {
+  color: #F5F5F5;
+}
+.settings-dark .settings-setting-row.settings-row-rejected,
+.settings-dark .settings-setting-row.settings-row-failed,
+.settings-dark .settings-setting-row.settings-row-unknown {
+  background-color: #4E2B2F;
+  border-color: #FFB4AB;
+}
+.settings-dark .settings-setting-row.settings-row-partial {
+  background-color: #4D4024;
+  border-color: #FFB4AB;
+}
+.settings-dark .settings-setting-row.settings-row-rejected .settings-row-state,
+.settings-dark .settings-setting-row.settings-row-failed .settings-row-state,
+.settings-dark .settings-setting-row.settings-row-unknown .settings-row-state,
+.settings-dark .settings-setting-row.settings-row-partial .settings-row-state {
+  color: #FFB4AB;
+}
+.settings-dark .settings-setting-row.settings-row-success {
+  background-color: #2B2D31;
+  border-color: #8BD5B3;
+}
+.settings-dark .settings-setting-row.settings-row-success .settings-row-state {
+  color: #8BD5B3;
+}
 .settings-dark .settings-title-box:focus {
   box-shadow: 0 0 0 2px #8AB4F8;
 }
@@ -1347,6 +2281,47 @@ headerbar.settings-hc windowcontrols button {
 }
 .settings-hc .settings-page-title,
 .settings-hc .settings-scope {
+  color: @theme_fg_color;
+}
+.settings-hc .settings-group-card {
+  background-color: @theme_bg_color;
+  border-width: 2px;
+  border-color: @theme_fg_color;
+}
+.settings-hc .settings-group-title,
+.settings-hc .settings-row-title,
+.settings-hc .settings-row-scope,
+.settings-hc .settings-row-state {
+  color: @theme_fg_color;
+}
+.settings-hc .settings-setting-row {
+  border-bottom-color: @theme_fg_color;
+}
+.settings-hc .settings-setting-row.settings-row-disabled,
+.settings-hc .settings-setting-row.settings-row-readonly,
+.settings-hc .settings-setting-row.settings-row-waiting,
+.settings-hc .settings-setting-row.settings-row-rejected,
+.settings-hc .settings-setting-row.settings-row-failed,
+.settings-hc .settings-setting-row.settings-row-unknown,
+.settings-hc .settings-setting-row.settings-row-partial,
+.settings-hc .settings-setting-row.settings-row-success {
+  background-color: @theme_bg_color;
+  border-width: 2px;
+  border-style: solid;
+  border-color: @theme_fg_color;
+  color: @theme_fg_color;
+}
+.settings-hc .settings-setting-row.settings-row-disabled {
+  border-style: dashed;
+}
+.settings-hc .settings-setting-row.settings-row-disabled .settings-row-state,
+.settings-hc .settings-setting-row.settings-row-readonly .settings-row-state,
+.settings-hc .settings-setting-row.settings-row-waiting .settings-row-state,
+.settings-hc .settings-setting-row.settings-row-rejected .settings-row-state,
+.settings-hc .settings-setting-row.settings-row-failed .settings-row-state,
+.settings-hc .settings-setting-row.settings-row-unknown .settings-row-state,
+.settings-hc .settings-setting-row.settings-row-partial .settings-row-state,
+.settings-hc .settings-setting-row.settings-row-success .settings-row-state {
   color: @theme_fg_color;
 }
 .settings-hc .settings-title-box:focus {
@@ -1380,6 +2355,16 @@ headerbar.settings-hc windowcontrols button {
   font-size: 30px;
 }
 .settings-large-text .settings-scope {
+  font-size: 16px;
+}
+.settings-large-text .settings-group-title {
+  font-size: 20px;
+}
+.settings-large-text .settings-row-title {
+  font-size: 17px;
+}
+.settings-large-text .settings-row-scope,
+.settings-large-text .settings-row-state {
   font-size: 16px;
 }
 .settings-reduced-motion,
@@ -1446,22 +2431,28 @@ fn self_check() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        confirmation_focus_target, live_search_widget_matches, parse_launch_options,
-        sample_accent_class, sample_card_classes, sample_preview_caption,
+        confirmation_focus_target, find_entry, find_widget_by_name, focused_name,
+        focused_row_title, live_search_widget_matches, parse_launch_options,
+        restore_focus_after_sync, sample_accent_class, sample_card_classes, sample_preview_caption,
         sdk_event_superseded_by_host_search, shell_classes, EntrySnapshot, FieldState,
-        LaunchOptions, SHELL_CSS,
+        LaunchOptions, Orientation, RowLayout, RowWidget, WindowUi, PAGE_FOCUS_NAME,
+        ROW_STATE_CLASSES, SHELL_CSS,
     };
+    use gtk4::prelude::*;
     use luwe_sdk_controls::{
-        AccessibilityPreferences, ActionId, DisplayTokens, Theme, UserEvent, UserEventKind,
+        AccessibilityPreferences, ActionId, Control, DisplayTokens, Theme, UserEvent,
+        UserEventKind, View,
     };
     use luwe_settings::controller::{
         EffectiveAccessibilityPreferences, SamplePreview, SettingsController,
     };
     use luwe_settings::locale::SdkFormatter;
-    use luwe_settings::model::SaveScope;
+    use luwe_settings::model::{PageId, SaveScope};
     use luwe_settings::preferences::{
         keys, MemoryStore, PreferenceStore, SettingsPreferences, StoreError,
     };
+    use luwe_settings::presentation::SettingRow;
+    use luwe_settings::services::fake::{domain_state, resource, snapshot_map, FakeServices};
     use luwe_settings::services::OfflineServices;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -1664,8 +2655,8 @@ mod tests {
             confirmation_focus_target(Some("focus:action:power.suspend")),
             "focus:action:power.suspend"
         );
-        assert_eq!(confirmation_focus_target(None), "focus:heading");
-        assert_eq!(confirmation_focus_target(Some("")), "focus:heading");
+        assert_eq!(confirmation_focus_target(None), PAGE_FOCUS_NAME);
+        assert_eq!(confirmation_focus_target(Some("")), PAGE_FOCUS_NAME);
     }
 
     #[test]
@@ -1717,6 +2708,909 @@ mod tests {
         assert!(SHELL_CSS.contains(".settings-sample-card.sample-reduce-transparency.sample-light"));
         assert!(SHELL_CSS.contains(".settings-sample-card.sample-reduce-transparency.sample-dark"));
         assert!(SHELL_CSS.contains(".settings-sample-card.sample-reduce-transparency.sample-hc"));
+    }
+
+    #[test]
+    fn host_group_css_uses_frozen_surfaces_and_distinct_row_states() {
+        for selector in [
+            ".settings-group-title",
+            ".settings-group-card",
+            ".settings-setting-row",
+            ".settings-row-title",
+            ".settings-row-scope",
+            ".settings-row-state",
+            ".settings-row-disabled",
+            ".settings-row-readonly",
+            ".settings-row-waiting",
+            ".settings-row-rejected",
+            ".settings-row-partial",
+            ".settings-row-failed",
+            ".settings-row-unknown",
+            ".settings-row-success",
+        ] {
+            assert!(
+                SHELL_CSS.contains(selector),
+                "missing group selector {selector}"
+            );
+        }
+        for token in [
+            "#FFF4D6", "#4D4024", "#FFEBED", "#4E2B2F", "#B3261E", "#FFB4AB", "#087F5B", "#8BD5B3",
+        ] {
+            assert!(SHELL_CSS.contains(token), "missing row state token {token}");
+        }
+        assert!(SHELL_CSS.contains("border-radius: 12px"));
+        assert!(SHELL_CSS.contains("min-height: 48px"));
+        assert!(SHELL_CSS.contains("padding: 12px 16px"));
+        assert!(SHELL_CSS.contains("@theme_bg_color"));
+        assert!(SHELL_CSS.contains("@theme_fg_color"));
+        assert!(!SHELL_CSS.contains(".luwe-"));
+        assert!(!SHELL_CSS.contains("#EFF2F9"));
+        assert!(!SHELL_CSS.contains("#202431"));
+        assert!(!SHELL_CSS.contains("#1C2027"));
+        assert!(!SHELL_CSS.contains("#0F6CBD"));
+
+        assert_eq!(luwe_settings::presentation::GROUP_GAP, 16);
+        assert_eq!(luwe_settings::presentation::GROUP_HEADING_GAP, 8);
+        assert_eq!(luwe_settings::presentation::ROW_MIN_HEIGHT, 48);
+        assert_eq!(luwe_settings::presentation::ROW_HORIZONTAL_SPACING, 12);
+        assert_eq!(luwe_settings::presentation::ROW_VERTICAL_SPACING, 8);
+    }
+
+    /// One compound selector: an optional element name plus its classes.
+    struct Compound {
+        element: Option<String>,
+        classes: Vec<String>,
+    }
+
+    /// A rule of the host CSS cascade: selectors with their declarations.
+    struct CssRule {
+        selectors: Vec<Vec<Compound>>,
+        declarations: Vec<(String, String)>,
+    }
+
+    /// Parse `SHELL_CSS` into ordered rules. Each rule keeps its declaration
+    /// order; selectors are grouped by comma, compounds by whitespace.
+    fn parse_css_rules(css: &str) -> Vec<CssRule> {
+        let mut rules = Vec::new();
+        let mut rest = css;
+        while let Some(open) = rest.find('{') {
+            let selectors_text = &rest[..open];
+            let close = rest[open + 1..]
+                .find('}')
+                .map(|offset| open + 1 + offset)
+                .expect("every { has a } in SHELL_CSS");
+            let body = &rest[open + 1..close];
+            let selectors = selectors_text
+                .split(',')
+                .map(str::trim)
+                .filter(|selector| !selector.is_empty())
+                .map(|selector| {
+                    selector
+                        .split_whitespace()
+                        .map(|compound| {
+                            let parts = compound.split('.').map(str::to_string).collect::<Vec<_>>();
+                            let (element, classes) =
+                                parts
+                                    .split_first()
+                                    .map_or((None, Vec::new()), |(first, rest)| {
+                                        if first.is_empty() {
+                                            (None, rest.to_vec())
+                                        } else {
+                                            (Some(first.clone()), rest.to_vec())
+                                        }
+                                    });
+                            Compound { element, classes }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            let declarations = body
+                .split(';')
+                .filter_map(|declaration| {
+                    let (property, value) = declaration.split_once(':')?;
+                    Some((property.trim().to_string(), value.trim().to_string()))
+                })
+                .collect::<Vec<_>>();
+            if selectors.is_empty() {
+                continue;
+            }
+            rules.push(CssRule {
+                selectors,
+                declarations,
+            });
+            rest = &rest[close + 1..];
+        }
+        rules
+    }
+
+    fn specificity(compound: &Compound) -> (u32, u32) {
+        (
+            compound.classes.len() as u32,
+            u32::from(compound.element.is_some()),
+        )
+    }
+
+    fn compound_matches(compound: &Compound, element_classes: &[&str]) -> bool {
+        compound
+            .classes
+            .iter()
+            .all(|class| element_classes.contains(&class.as_str()))
+    }
+
+    fn selector_matches(selector: &[Compound], chain: &[Vec<&str>]) -> bool {
+        // Right-to-left descendant matching: each compound of the selector
+        // must find a matching element at or before the previous compound.
+        let target = match selector.last() {
+            Some(last) => last,
+            None => return false,
+        };
+        if !compound_matches(target, chain.last().expect("chain is non-empty")) {
+            return false;
+        }
+        let mut search_from = chain.len() - 1;
+        for compound in selector.iter().rev().skip(1) {
+            let mut found = false;
+            for index in (0..search_from).rev() {
+                if compound_matches(compound, &chain[index]) {
+                    found = true;
+                    search_from = index;
+                    break;
+                }
+            }
+            if !found {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Resolves the effective declaration value for the final element of a
+    /// class chain: highest specificity wins, then rule order.
+    fn resolve_css(rules: &[CssRule], chain: &[Vec<&str>], property: &str) -> Option<String> {
+        let mut winner: Option<((u32, u32), usize, String)> = None;
+        for (order, rule) in rules.iter().enumerate() {
+            for selector in &rule.selectors {
+                if !selector_matches(selector, chain) {
+                    continue;
+                }
+                for (decl_property, value) in &rule.declarations {
+                    if decl_property == property {
+                        let spec = selector
+                            .iter()
+                            .map(specificity)
+                            .fold((0, 0), |acc, spec| (acc.0 + spec.0, acc.1 + spec.1));
+                        let candidate = (spec, order, value.clone());
+                        if winner
+                            .as_ref()
+                            .is_none_or(|(spec_before, order_before, _)| {
+                                spec > *spec_before
+                                    || (spec == *spec_before && order >= *order_before)
+                            })
+                        {
+                            winner = Some(candidate);
+                        }
+                    }
+                }
+            }
+        }
+        winner.map(|(_, _, value)| value)
+    }
+
+    #[test]
+    fn host_group_css_resolves_theme_foreground_for_every_high_contrast_state() {
+        let rules = parse_css_rules(SHELL_CSS);
+        for state in [
+            "disabled", "readonly", "waiting", "rejected", "failed", "unknown", "partial",
+            "success",
+        ] {
+            let state_class = format!("settings-row-{state}");
+            let chain = vec![
+                vec!["settings-root", "settings-hc"],
+                vec!["settings-setting-row", state_class.as_str()],
+                vec!["settings-row-state"],
+            ];
+            assert_eq!(
+                resolve_css(&rules, &chain, "color"),
+                Some("@theme_fg_color".to_string()),
+                "high-contrast {state} badge must use the effective foreground"
+            );
+        }
+        let chain = vec![
+            vec!["settings-root", "settings-hc"],
+            vec!["settings-setting-row", "settings-row-disabled"],
+        ];
+        assert_eq!(
+            resolve_css(&rules, &chain, "border-style"),
+            Some("dashed".to_string()),
+            "high-contrast disabled rows keep the dashed border"
+        );
+        let chain = vec![
+            vec!["settings-root", "settings-light"],
+            vec!["settings-setting-row", "settings-row-disabled"],
+        ];
+        assert_eq!(
+            resolve_css(&rules, &chain, "border-style"),
+            Some("dashed".to_string()),
+            "light disabled rows keep the dashed border"
+        );
+        let chain = vec![
+            vec!["settings-root", "settings-dark"],
+            vec!["settings-setting-row", "settings-row-disabled"],
+        ];
+        assert_eq!(
+            resolve_css(&rules, &chain, "border-style"),
+            Some("dashed".to_string()),
+            "dark disabled rows keep the dashed border"
+        );
+    }
+
+    #[test]
+    fn host_group_css_light_and_dark_badge_colors_are_distinct_per_state() {
+        let rules = parse_css_rules(SHELL_CSS);
+        let state_classes = [
+            ("waiting", "#1B1B1F"),
+            ("rejected", "#B3261E"),
+            ("failed", "#B3261E"),
+            ("unknown", "#B3261E"),
+            ("partial", "#B3261E"),
+            ("success", "#087F5B"),
+        ];
+        for (state, expected) in state_classes {
+            let state_class = format!("settings-row-{state}");
+            let chain = vec![
+                vec!["settings-root", "settings-light"],
+                vec!["settings-setting-row", state_class.as_str()],
+                vec!["settings-row-state"],
+            ];
+            assert_eq!(
+                resolve_css(&rules, &chain, "color"),
+                Some(expected.to_string()),
+                "light {state} badge color"
+            );
+        }
+        let dark = [
+            ("waiting", "#F5F5F5"),
+            ("rejected", "#FFB4AB"),
+            ("failed", "#FFB4AB"),
+            ("unknown", "#FFB4AB"),
+            ("partial", "#FFB4AB"),
+            ("success", "#8BD5B3"),
+        ];
+        for (state, expected) in dark {
+            let state_class = format!("settings-row-{state}");
+            let chain = vec![
+                vec!["settings-root", "settings-dark"],
+                vec!["settings-setting-row", state_class.as_str()],
+                vec!["settings-row-state"],
+            ];
+            assert_eq!(
+                resolve_css(&rules, &chain, "color"),
+                Some(expected.to_string()),
+                "dark {state} badge color"
+            );
+        }
+    }
+
+    fn sample_property_row(control_id: &str, title: &str, scope: Option<&str>) -> SettingRow {
+        let control = luwe_settings::model::field_control(
+            control_id,
+            control_id,
+            title,
+            Some("%"),
+            scope,
+            Some("80"),
+            luwe_sdk_controls::Availability::Enabled,
+            None,
+        );
+        SettingRow {
+            control_id: control_id.to_string(),
+            control,
+            layout: RowLayout::Property,
+            outcome: None,
+            state: luwe_settings::presentation::RowVisualState::Default,
+            state_text: None,
+            title: Some(title.to_string()),
+            scope: scope.map(str::to_string),
+        }
+    }
+
+    fn sample_split_action_row(control_id: &str, title: &str, scope: &str) -> SettingRow {
+        let control = luwe_settings::model::button_control(
+            control_id,
+            control_id,
+            title,
+            luwe_sdk_controls::Availability::Enabled,
+            luwe_sdk_controls::BusinessStatus::Idle,
+            None,
+        );
+        SettingRow {
+            control_id: control_id.to_string(),
+            control,
+            layout: RowLayout::SplitAction,
+            outcome: None,
+            state: luwe_settings::presentation::RowVisualState::Default,
+            state_text: None,
+            title: Some(title.to_string()),
+            scope: Some(scope.to_string()),
+        }
+    }
+
+    fn box_children(container: &gtk4::Box) -> Vec<gtk4::Widget> {
+        let mut children = Vec::new();
+        let mut child = container.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            children.push(widget);
+        }
+        children
+    }
+
+    #[gtk4::test]
+    fn gtk_property_row_widens_label_left_and_value_right_and_folds_narrow() {
+        let mut row = RowWidget::new(RowLayout::Property);
+        let sample = sample_property_row(
+            "display.brightness.DP-1",
+            "背光 · DP-1 (%)",
+            Some("本席 · 该输出"),
+        );
+        row.update(&sample, false);
+        assert_eq!(row.root.orientation(), Orientation::Horizontal);
+        let labels = row.labels.clone().expect("property rows own a labels box");
+        let control_box = row.control_box.clone();
+        let labels_widget: gtk4::Widget = labels.clone().upcast();
+        let control_widget: gtk4::Widget = control_box.clone().upcast();
+        let root_widget: gtk4::Widget = row.root.clone().upcast();
+        assert_eq!(labels_widget.parent(), Some(root_widget.clone()));
+        assert_eq!(control_widget.parent(), Some(root_widget));
+        let children = box_children(&row.root);
+        let label_index = children
+            .iter()
+            .position(|child| *child == labels_widget)
+            .unwrap();
+        let control_index = children
+            .iter()
+            .position(|child| *child == control_widget)
+            .unwrap();
+        assert!(
+            label_index < control_index,
+            "wide property row puts labels left and value/editor right"
+        );
+        // The value box must sit at the trailing edge, not stack under labels.
+        assert_eq!(control_box.halign(), gtk4::Align::End);
+        assert!(row.title.clone().unwrap().text().contains("背光"));
+        assert_eq!(row.scope.clone().unwrap().text().as_str(), "本席 · 该输出");
+
+        row.update(&sample, true);
+        assert_eq!(row.root.orientation(), Orientation::Vertical);
+        assert_eq!(control_box.halign(), gtk4::Align::Fill);
+    }
+
+    fn bind_field(
+        control_id: &str,
+        action_id: &str,
+        name: &str,
+        unit: Option<&str>,
+        scope: Option<&str>,
+        value: Option<&str>,
+        availability: luwe_sdk_controls::Availability,
+    ) -> View {
+        let model = luwe_settings::model::field_control(
+            control_id,
+            action_id,
+            name,
+            unit,
+            scope,
+            value,
+            availability,
+            None,
+        );
+        Control::bind(
+            model,
+            DisplayTokens {
+                theme: Theme::Light,
+            },
+            AccessibilityPreferences {
+                reduced_motion: false,
+            },
+            1,
+        )
+        .expect("sdk field binds")
+    }
+
+    fn find_label_with_text(widget: &gtk4::Widget, text: &str) -> Option<gtk4::Widget> {
+        if let Ok(label) = widget.clone().downcast::<gtk4::Label>() {
+            if label.text().as_str() == text {
+                return Some(widget.clone());
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(candidate) = child {
+            if let Some(found) = find_label_with_text(&candidate, text) {
+                return Some(found);
+            }
+            child = candidate.next_sibling();
+        }
+        None
+    }
+
+    fn is_descendant_of(widget: &gtk4::Widget, ancestor: &gtk4::Widget) -> bool {
+        let mut current = widget.parent();
+        while let Some(parent) = current {
+            if &parent == ancestor {
+                return true;
+            }
+            current = parent.parent();
+        }
+        false
+    }
+
+    #[gtk4::test]
+    fn gtk_property_row_mounts_real_sdk_readonly_value_and_hides_duplicate_heading() {
+        let mut row = RowWidget::new(RowLayout::Property);
+        let sample = sample_property_row(
+            "display.brightness.DP-1",
+            "背光 · DP-1 (%)",
+            Some("本席 · 该输出"),
+        );
+        let view = bind_field(
+            "display.brightness.DP-1",
+            "display.brightness:DP-1",
+            "背光 · DP-1 (%)",
+            Some("%"),
+            Some("本席 · 该输出"),
+            Some("80"),
+            luwe_sdk_controls::Availability::ReadOnly {
+                reason: "只读".into(),
+            },
+        );
+        row.update(&sample, false);
+        row.attach_control(view.widget());
+
+        let control_box = row.control_box.clone();
+        let mounted: gtk4::Widget = view.widget().clone();
+        assert_eq!(
+            mounted.parent(),
+            Some(control_box.upcast_ref::<gtk4::Widget>().clone()),
+            "the real SDK view must be mounted into the row control box"
+        );
+        // A read-only value mounts as a value label, not an editable entry.
+        assert!(
+            find_entry(view.widget()).is_none(),
+            "read-only field must not mount an entry"
+        );
+        assert!(
+            find_label_with_text(view.widget(), "80").is_some(),
+            "read-only value label with the model value must mount"
+        );
+        // The SDK's own heading is a duplicate on property rows; the host
+        // title box carries the visible owning title instead.
+        let hidden = find_widget_by_name(view.widget(), "focus:heading")
+            .expect("sdk view owns a focus heading");
+        assert!(
+            !hidden.is_visible(),
+            "duplicate SDK heading must stay hidden"
+        );
+        assert!(!hidden.is_focusable(), "hidden heading must not take focus");
+        let title_box = find_widget_by_name(
+            row.root.upcast_ref::<gtk4::Widget>(),
+            "focus:row-title:display.brightness.DP-1",
+        )
+        .expect("host row title box is named for focus return");
+        assert!(title_box.is_visible());
+        assert!(title_box.is_focusable());
+    }
+
+    #[gtk4::test]
+    fn gtk_property_row_folds_real_mounted_editor_in_narrow_window() {
+        let mut row = RowWidget::new(RowLayout::Property);
+        let sample = sample_property_row(
+            "display.brightness.DP-1",
+            "背光 · DP-1 (%)",
+            Some("本席 · 该输出"),
+        );
+        let view = bind_field(
+            "display.brightness.DP-1",
+            "display.brightness:DP-1",
+            "背光 · DP-1 (%)",
+            Some("%"),
+            Some("本席 · 该输出"),
+            Some("80"),
+            luwe_sdk_controls::Availability::Enabled,
+        );
+        row.update(&sample, false);
+        row.attach_control(view.widget());
+        let control_box = row.control_box.clone();
+        let mounted: gtk4::Widget = view.widget().clone();
+        assert_eq!(
+            mounted.parent(),
+            Some(control_box.upcast_ref::<gtk4::Widget>().clone()),
+            "the real SDK view mounts in the row control box before folding"
+        );
+        let entry = find_entry(view.widget()).expect("editable field mounts an entry");
+        assert!(
+            is_descendant_of(entry.upcast_ref::<gtk4::Widget>(), &mounted),
+            "editor mounts inside the mounted SDK view"
+        );
+
+        row.update(&sample, true);
+        assert_eq!(row.root.orientation(), Orientation::Vertical);
+        assert_eq!(control_box.halign(), gtk4::Align::Fill);
+        // Folding must keep the mounted editor in place, not drop the mount.
+        assert!(
+            is_descendant_of(entry.upcast_ref::<gtk4::Widget>(), &mounted),
+            "narrow folding keeps the mounted editor in the SDK view"
+        );
+        assert_eq!(
+            mounted.parent(),
+            Some(control_box.upcast_ref::<gtk4::Widget>().clone()),
+            "narrow folding keeps the SDK view mounted in the control box"
+        );
+    }
+
+    #[gtk4::test]
+    fn gtk_focus_returns_to_visible_row_title_when_editor_becomes_readonly() {
+        super::install_shell_css();
+        let mut row = RowWidget::new(RowLayout::Property);
+        let sample = sample_property_row(
+            "display.brightness.DP-1",
+            "背光 · DP-1 (%)",
+            Some("本席 · 该输出"),
+        );
+        let control_id = "display.brightness.DP-1";
+        let action_id = "display.brightness:DP-1";
+        let mut view = bind_field(
+            control_id,
+            action_id,
+            "背光 · DP-1 (%)",
+            Some("%"),
+            Some("本席 · 该输出"),
+            Some("80"),
+            luwe_sdk_controls::Availability::Enabled,
+        );
+        row.update(&sample, false);
+        row.attach_control(view.widget());
+
+        let root = gtk4::Box::new(Orientation::Vertical, 0);
+        root.add_css_class("settings-root");
+        root.append(row.root.upcast_ref::<gtk4::Widget>());
+        let window = gtk4::Window::new();
+        window.set_default_size(360, 620);
+        window.set_child(Some(&root));
+        window.present();
+        let mut spins = 0;
+        while !root.is_realized() || !window.is_realized() {
+            gtk4::glib::MainContext::default().iteration(false);
+            spins += 1;
+            assert!(spins < 10_000, "GTK window did not realize");
+        }
+
+        let focus_key = format!("focus:action:{action_id}");
+        let entry = find_entry(view.widget()).expect("editable field mounts an entry");
+        assert!(entry.grab_focus(), "entry accepts focus");
+        assert_eq!(
+            focused_name(&window),
+            Some(focus_key.clone()),
+            "focused entry resolves to its focus key"
+        );
+        let row_title = focused_row_title(&window).expect("focused entry owns a row title");
+        assert_eq!(row_title, format!("focus:row-title:{control_id}"));
+
+        // The field becomes read-only: the SDK rebuilds the view without the
+        // entry, so the previously focused widget is gone.
+        let readonly_model = luwe_settings::model::field_control(
+            control_id,
+            action_id,
+            "背光 · DP-1 (%)",
+            Some("%"),
+            Some("本席 · 该输出"),
+            Some("80"),
+            luwe_sdk_controls::Availability::ReadOnly {
+                reason: "只读".into(),
+            },
+            None,
+        );
+        view.update(
+            readonly_model,
+            DisplayTokens {
+                theme: Theme::Light,
+            },
+            AccessibilityPreferences {
+                reduced_motion: false,
+            },
+            2,
+        )
+        .expect("sdk view updates to read-only");
+        row.attach_control(view.widget());
+        assert!(
+            find_entry(view.widget()).is_none(),
+            "entry is gone after read-only"
+        );
+
+        let restored = restore_focus_after_sync(
+            root.upcast_ref::<gtk4::Widget>(),
+            &focus_key,
+            Some(&format!("focus:row-title:{control_id}")),
+        );
+        assert!(restored, "focus must return to the row title");
+        gtk4::glib::MainContext::default().iteration(false);
+        assert_eq!(
+            focused_name(&window),
+            Some(format!("focus:row-title:{control_id}")),
+            "visible row title owns focus"
+        );
+        assert_ne!(
+            focused_name(&window).as_deref(),
+            Some("focus:heading"),
+            "hidden SDK heading never keeps focus"
+        );
+    }
+
+    fn brightness_controller(writable: bool) -> SettingsController {
+        let output = resource(
+            "out-1",
+            "output",
+            "seat",
+            serde_json::json!({
+                "brightness": 40.0,
+                "max_brightness": 100.0,
+                "write_capable": writable
+            }),
+            &[],
+        );
+        let map = snapshot_map(
+            "display_brightness",
+            "online",
+            1,
+            serde_json::json!({"read_brightness": true, "set_brightness": writable}),
+            vec![output],
+            "login-gen-1",
+            "source-gen-1",
+        );
+        let preferences =
+            SettingsPreferences::new(Box::new(MemoryStore::new()), Box::new(MemoryStore::new()));
+        let mut controller = SettingsController::new(
+            Box::new(FakeServices::new().with_state(domain_state(&map))),
+            preferences,
+            Box::new(SdkFormatter),
+        );
+        controller.open_page(PageId::DisplayLayout);
+        controller
+    }
+
+    #[gtk4::test]
+    fn gtk_render_returns_focus_to_visible_row_title_when_field_becomes_readonly() {
+        super::install_shell_css();
+        let app = gtk4::Application::builder()
+            .application_id("top.tsic.luwe.settings.test.render-focus")
+            .build();
+        let _ = app.register(None::<&gtk4::gio::Cancellable>);
+        let window = gtk4::ApplicationWindow::builder().application(&app).build();
+        window.set_default_size(1100, 680);
+        let mut ui = WindowUi::new();
+        window.set_child(Some(&ui.root));
+        ui.render(&brightness_controller(true), &window, None, None);
+        window.present();
+        let mut spins = 0;
+        while !window.is_realized() {
+            gtk4::glib::MainContext::default().iteration(false);
+            spins += 1;
+            assert!(spins < 10_000, "GTK window did not realize");
+        }
+        let root = window.child().expect("window owns the host root");
+        let focus_key = "focus:action:display.brightness:out-1";
+        let entry = find_widget_by_name(&root, focus_key)
+            .expect("editable brightness field mounts an entry");
+        assert!(entry.grab_focus(), "entry accepts focus");
+        assert_eq!(
+            focused_name(window.upcast_ref::<gtk4::Window>()).as_deref(),
+            Some(focus_key)
+        );
+
+        // Rendering after the capability is revoked turns the focused editor
+        // read-only: its widget disappears and focus must land on the row's
+        // visible title, never on the hidden SDK heading (S4).
+        ui.render(
+            &brightness_controller(false),
+            &window,
+            None,
+            Some(focus_key),
+        );
+        gtk4::glib::MainContext::default().iteration(false);
+        assert!(
+            find_widget_by_name(&root, focus_key).is_none(),
+            "read-only field drops the mounted editor"
+        );
+        assert_eq!(
+            focused_name(window.upcast_ref::<gtk4::Window>()).as_deref(),
+            Some("focus:row-title:display.brightness.out-1"),
+            "render returns focus to the visible row title"
+        );
+        let title = find_widget_by_name(&root, "focus:row-title:display.brightness.out-1")
+            .expect("row title is named for focus");
+        assert!(title.is_visible() && title.is_focusable());
+        let row = title
+            .parent()
+            .and_then(|mut current| loop {
+                if current.has_css_class("settings-setting-row") {
+                    break Some(current);
+                }
+                current = current.parent()?;
+            })
+            .expect("row title belongs to a setting row");
+        let sdk_heading =
+            find_widget_by_name(&row, "focus:heading").expect("sdk view keeps its heading node");
+        assert!(!sdk_heading.is_visible());
+        assert!(!sdk_heading.is_focusable());
+    }
+
+    #[gtk4::test]
+    fn gtk_render_keeps_content_page_heading_focus_on_unrelated_refresh() {
+        super::install_shell_css();
+        let app = gtk4::Application::builder()
+            .application_id("top.tsic.luwe.settings.test.page-focus")
+            .build();
+        let _ = app.register(None::<&gtk4::gio::Cancellable>);
+        let window = gtk4::ApplicationWindow::builder().application(&app).build();
+        window.set_default_size(1100, 680);
+        let mut ui = WindowUi::new();
+        window.set_child(Some(&ui.root));
+        ui.render(&brightness_controller(true), &window, None, None);
+        window.present();
+        let mut spins = 0;
+        while !window.is_realized() {
+            gtk4::glib::MainContext::default().iteration(false);
+            spins += 1;
+            assert!(spins < 10_000, "GTK window did not realize");
+        }
+        let title_box: gtk4::Widget = ui.title_box.clone().upcast();
+        assert!(
+            ui.title_box.grab_focus(),
+            "content page heading accepts focus"
+        );
+        assert_eq!(
+            gtk4::prelude::GtkWindowExt::focus(window.upcast_ref::<gtk4::Window>()),
+            Some(title_box.clone())
+        );
+
+        // An unrelated refresh must preserve the still-valid content heading
+        // focus instead of re-finding a same-named widget in the sidebar (S4).
+        ui.render(
+            &brightness_controller(false),
+            &window,
+            None,
+            Some(PAGE_FOCUS_NAME),
+        );
+        gtk4::glib::MainContext::default().iteration(false);
+        assert_eq!(
+            gtk4::prelude::GtkWindowExt::focus(window.upcast_ref::<gtk4::Window>()),
+            Some(title_box),
+            "content page heading keeps focus instead of a same-named sidebar heading"
+        );
+    }
+
+    #[gtk4::test]
+    fn gtk_split_action_row_keeps_host_copy_left_and_button_right() {
+        let mut row = RowWidget::new(RowLayout::SplitAction);
+        let sample = sample_split_action_row("display.apply", "应用布局候选", "仅此登录");
+        row.update(&sample, false);
+        assert_eq!(row.root.orientation(), Orientation::Horizontal);
+        let labels = row.labels.clone().expect("split rows own a labels box");
+        let control_box = row.control_box.clone();
+        let labels_widget: gtk4::Widget = labels.clone().upcast();
+        let control_widget: gtk4::Widget = control_box.clone().upcast();
+        let root_widget: gtk4::Widget = row.root.clone().upcast();
+        assert_eq!(labels_widget.parent(), Some(root_widget.clone()));
+        assert_eq!(control_widget.parent(), Some(root_widget));
+        let children = box_children(&row.root);
+        let label_index = children
+            .iter()
+            .position(|child| *child == labels_widget)
+            .unwrap();
+        let control_index = children
+            .iter()
+            .position(|child| *child == control_widget)
+            .unwrap();
+        assert!(label_index < control_index);
+    }
+
+    #[gtk4::test]
+    fn gtk_row_mounts_state_class_and_badge_from_outcome() {
+        let mut row = RowWidget::new(RowLayout::Property);
+        let confirmed = SettingRow {
+            control_id: "sound.stream.volume.s1".to_string(),
+            control: luwe_settings::model::field_control(
+                "sound.stream.volume.s1",
+                "sound.stream.volume:s1",
+                "Player · 流 s1",
+                Some("%"),
+                Some("仅此登录 · 应用音量"),
+                Some("80"),
+                luwe_sdk_controls::Availability::Enabled,
+                None,
+            ),
+            layout: RowLayout::Property,
+            outcome: Some(luwe_settings::model::RowOutcome {
+                target: "sound.stream.volume.s1".to_string(),
+                scope: "仅此登录 · 应用音量".to_string(),
+                kind: luwe_settings::model::RowOutcomeKind::Confirmed,
+            }),
+            state: luwe_settings::presentation::RowVisualState::Success,
+            state_text: Some("已生效"),
+            title: Some("Player · 流 s1".to_string()),
+            scope: Some("仅此登录 · 应用音量".to_string()),
+        };
+        row.update(&confirmed, false);
+        assert!(row.root.has_css_class("settings-row-success"));
+        for class in ROW_STATE_CLASSES {
+            if class != "settings-row-success" {
+                assert!(
+                    !row.root.has_css_class(class),
+                    "stale state class {class} mounted on row"
+                );
+            }
+        }
+        let badge = row.badge.clone().expect("property rows own a badge");
+        assert!(badge.is_visible());
+        assert_eq!(badge.text().as_str(), "已生效");
+
+        let rejected = SettingRow {
+            state: luwe_settings::presentation::RowVisualState::Rejected,
+            state_text: Some("已拒绝"),
+            outcome: Some(luwe_settings::model::RowOutcome {
+                target: "sound.stream.volume.s1".to_string(),
+                scope: "仅此登录 · 应用音量".to_string(),
+                kind: luwe_settings::model::RowOutcomeKind::Rejected,
+            }),
+            ..confirmed.clone()
+        };
+        row.update(&rejected, false);
+        assert!(row.root.has_css_class("settings-row-rejected"));
+        assert!(!row.root.has_css_class("settings-row-success"));
+        assert_eq!(badge.text().as_str(), "已拒绝");
+
+        let default = SettingRow {
+            outcome: None,
+            state: luwe_settings::presentation::RowVisualState::Default,
+            state_text: None,
+            ..confirmed.clone()
+        };
+        row.update(&default, false);
+        assert!(!row.root.has_css_class("settings-row-rejected"));
+        assert!(!badge.is_visible());
+    }
+
+    #[gtk4::test]
+    fn gtk_high_contrast_waiting_badge_uses_theme_foreground_color() {
+        super::install_shell_css();
+        let root = gtk4::Box::new(Orientation::Vertical, 0);
+        root.add_css_class("settings-root");
+        root.add_css_class("settings-hc");
+        let row_box = gtk4::Box::new(Orientation::Horizontal, 0);
+        row_box.add_css_class("settings-setting-row");
+        row_box.add_css_class("settings-row-waiting");
+        let title = gtk4::Label::new(Some("标题"));
+        title.add_css_class("settings-row-title");
+        let badge = gtk4::Label::new(Some("正在等待回读"));
+        badge.add_css_class("settings-row-state");
+        row_box.append(&title);
+        row_box.append(&badge);
+        root.append(&row_box);
+
+        let window = gtk4::Window::new();
+        window.set_child(Some(&root));
+        window.present();
+        let mut spins = 0;
+        while !root.is_realized() || !window.is_realized() {
+            gtk4::glib::MainContext::default().iteration(false);
+            spins += 1;
+            assert!(spins < 10_000, "GTK window did not realize");
+        }
+        let theme_fg = title.style_context().color();
+        let badge_fg = badge.style_context().color();
+        assert_eq!(
+            badge_fg, theme_fg,
+            "high-contrast waiting badge must use the effective theme foreground"
+        );
     }
 
     #[test]
