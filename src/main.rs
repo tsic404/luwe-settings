@@ -507,18 +507,20 @@ struct RowWidget {
     labels: Option<GtkBox>,
     title: Option<Label>,
     scope: Option<Label>,
+    scope_separator: Option<Label>,
     badge: Option<Label>,
+    detail: Option<Label>,
     control_box: GtkBox,
+    body: Option<GtkBox>,
+    hide_empty_disabled_entry: bool,
 }
 
 impl RowWidget {
     fn new(layout: RowLayout) -> Self {
         let root = GtkBox::new(
             match layout {
-                RowLayout::Notice => Orientation::Vertical,
-                RowLayout::SplitAction | RowLayout::Property | RowLayout::Control => {
-                    Orientation::Horizontal
-                }
+                RowLayout::Notice | RowLayout::Control => Orientation::Vertical,
+                RowLayout::SplitAction | RowLayout::Property => Orientation::Horizontal,
             },
             presentation::ROW_HORIZONTAL_SPACING,
         );
@@ -532,9 +534,13 @@ impl RowWidget {
         control_box.add_css_class("settings-row-control");
 
         match layout {
-            RowLayout::SplitAction => {
-                root.add_css_class("settings-row-split");
-                let labels = GtkBox::new(Orientation::Vertical, 4);
+            RowLayout::SplitAction | RowLayout::Property => {
+                root.add_css_class(if layout == RowLayout::SplitAction {
+                    "settings-row-split"
+                } else {
+                    "settings-row-property"
+                });
+                let labels = GtkBox::new(Orientation::Vertical, 2);
                 labels.add_css_class("settings-row-labels");
                 labels.set_hexpand(true);
                 labels.set_halign(gtk4::Align::Fill);
@@ -557,6 +563,11 @@ impl RowWidget {
                 scope.set_halign(gtk4::Align::Start);
                 scope.set_visible(false);
 
+                let scope_separator = Label::new(Some("·"));
+                scope_separator.add_css_class("settings-row-separator");
+                scope_separator.set_halign(gtk4::Align::Start);
+                scope_separator.set_visible(false);
+
                 let badge = Label::new(Some(""));
                 badge.add_css_class("settings-row-state");
                 badge.set_wrap(false);
@@ -564,9 +575,24 @@ impl RowWidget {
                 badge.set_halign(gtk4::Align::Start);
                 badge.set_visible(false);
 
+                let detail = Label::new(Some(""));
+                detail.add_css_class("settings-row-detail");
+                detail.set_wrap(true);
+                detail.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                detail.set_xalign(0.0);
+                detail.set_halign(gtk4::Align::Start);
+                detail.set_visible(false);
+
+                let meta = GtkBox::new(Orientation::Horizontal, 6);
+                meta.add_css_class("settings-row-meta");
+                meta.set_halign(gtk4::Align::Start);
+                meta.append(&scope);
+                meta.append(&scope_separator);
+                meta.append(&badge);
+
                 labels.append(&title);
-                labels.append(&scope);
-                labels.append(&badge);
+                labels.append(&meta);
+                labels.append(&detail);
                 control_box.set_hexpand(false);
                 control_box.set_halign(gtk4::Align::End);
                 control_box.set_valign(gtk4::Align::Center);
@@ -578,84 +604,59 @@ impl RowWidget {
                     labels: Some(labels),
                     title: Some(title),
                     scope: Some(scope),
+                    scope_separator: Some(scope_separator),
                     badge: Some(badge),
+                    detail: Some(detail),
                     control_box,
-                }
-            }
-            RowLayout::Property => {
-                root.add_css_class("settings-row-property");
-                let labels = GtkBox::new(Orientation::Vertical, 4);
-                labels.add_css_class("settings-row-labels");
-                labels.set_hexpand(true);
-                labels.set_halign(gtk4::Align::Fill);
-                labels.set_valign(gtk4::Align::Center);
-
-                labels.set_focusable(true);
-                labels.set_accessible_role(gtk4::AccessibleRole::Heading);
-
-                let title = Label::new(Some(""));
-                title.add_css_class("settings-row-title");
-                title.set_wrap(true);
-                title.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-                title.set_xalign(0.0);
-                title.set_halign(gtk4::Align::Start);
-
-                let scope = Label::new(Some(""));
-                scope.add_css_class("settings-row-scope");
-                scope.set_wrap(true);
-                scope.set_xalign(0.0);
-                scope.set_halign(gtk4::Align::Start);
-                scope.set_visible(false);
-
-                let badge = Label::new(Some(""));
-                badge.add_css_class("settings-row-state");
-                badge.set_wrap(false);
-                badge.set_xalign(0.0);
-                badge.set_halign(gtk4::Align::Start);
-                badge.set_visible(false);
-
-                labels.append(&title);
-                labels.append(&scope);
-                labels.append(&badge);
-                control_box.set_hexpand(false);
-                control_box.set_halign(gtk4::Align::End);
-                control_box.set_valign(gtk4::Align::Center);
-                root.append(&labels);
-                root.append(&control_box);
-                Self {
-                    layout,
-                    root,
-                    labels: Some(labels),
-                    title: Some(title),
-                    scope: Some(scope),
-                    badge: Some(badge),
-                    control_box,
+                    body: None,
+                    hide_empty_disabled_entry: false,
                 }
             }
             RowLayout::Control => {
                 root.add_css_class("settings-row-stacked");
+                let body = GtkBox::new(
+                    Orientation::Horizontal,
+                    presentation::ROW_HORIZONTAL_SPACING,
+                );
+                body.add_css_class("settings-row-body");
+                body.set_hexpand(true);
+                body.set_halign(gtk4::Align::Fill);
                 control_box.set_hexpand(true);
                 control_box.set_halign(gtk4::Align::Fill);
-                control_box.set_valign(gtk4::Align::Start);
+                control_box.set_valign(gtk4::Align::Center);
 
                 let badge = Label::new(Some(""));
                 badge.add_css_class("settings-row-state");
                 badge.set_wrap(false);
                 badge.set_xalign(1.0);
                 badge.set_halign(gtk4::Align::End);
-                badge.set_valign(gtk4::Align::Start);
+                badge.set_valign(gtk4::Align::Center);
                 badge.set_visible(false);
 
-                root.append(&control_box);
-                root.append(&badge);
+                let detail = Label::new(Some(""));
+                detail.add_css_class("settings-row-detail");
+                detail.set_wrap(true);
+                detail.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                detail.set_xalign(0.0);
+                detail.set_halign(gtk4::Align::Start);
+                detail.set_visible(false);
+
+                body.append(&control_box);
+                body.append(&badge);
+                root.append(&body);
+                root.append(&detail);
                 Self {
                     layout,
                     root,
                     labels: None,
                     title: None,
                     scope: None,
+                    scope_separator: None,
                     badge: Some(badge),
+                    detail: Some(detail),
                     control_box,
+                    body: Some(body),
+                    hide_empty_disabled_entry: false,
                 }
             }
             RowLayout::Notice => {
@@ -669,14 +670,24 @@ impl RowWidget {
                     labels: None,
                     title: None,
                     scope: None,
+                    scope_separator: None,
                     badge: None,
+                    detail: None,
                     control_box,
+                    body: None,
+                    hide_empty_disabled_entry: false,
                 }
             }
         }
     }
 
     fn update(&mut self, row: &SettingRow, narrow: bool) {
+        self.hide_empty_disabled_entry = matches!(
+            &row.control,
+            ControlModel::Field(field)
+                if matches!(field.availability, Availability::Disabled { .. })
+                    && field.value.is_none()
+        );
         // The row labels box is the host-side focus-return target when the
         // SDK view's own heading stays hidden (S4): a GtkLabel cannot take
         // focus, so the focusable labels box carries the row title.
@@ -688,9 +699,10 @@ impl RowWidget {
         if let Some(title) = &self.title {
             title.set_text(row.title.as_deref().unwrap_or(""));
         }
+        let scope_text = row.scope.as_deref().unwrap_or("");
         if let Some(scope) = &self.scope {
-            scope.set_text(row.scope.as_deref().unwrap_or(""));
-            scope.set_visible(row.scope.is_some());
+            scope.set_text(scope_text);
+            scope.set_visible(!scope_text.is_empty());
         }
         if let Some(badge) = &self.badge {
             match row.state_text {
@@ -702,6 +714,14 @@ impl RowWidget {
                 }
                 None => badge.set_visible(false),
             }
+        }
+        if let Some(separator) = &self.scope_separator {
+            separator.set_visible(!scope_text.is_empty() && row.state_text.is_some());
+        }
+        if let Some(detail) = &self.detail {
+            let detail_text = row.detail.as_deref().unwrap_or("");
+            detail.set_text(detail_text);
+            detail.set_visible(!detail_text.is_empty());
         }
         for class in ROW_STATE_CLASSES {
             self.root.remove_css_class(class);
@@ -745,16 +765,18 @@ impl RowWidget {
                 }
             }
             RowLayout::Control => {
-                self.root.set_orientation(if narrow {
-                    Orientation::Vertical
-                } else {
-                    Orientation::Horizontal
-                });
-                self.root.set_spacing(if narrow {
-                    presentation::ROW_VERTICAL_SPACING
-                } else {
-                    presentation::ROW_HORIZONTAL_SPACING
-                });
+                if let Some(body) = &self.body {
+                    body.set_orientation(if narrow {
+                        Orientation::Vertical
+                    } else {
+                        Orientation::Horizontal
+                    });
+                    body.set_spacing(if narrow {
+                        presentation::ROW_VERTICAL_SPACING
+                    } else {
+                        presentation::ROW_HORIZONTAL_SPACING
+                    });
+                }
                 if let Some(badge) = &self.badge {
                     badge.set_halign(if narrow {
                         gtk4::Align::Start
@@ -783,42 +805,47 @@ impl RowWidget {
 
     fn attach_control(&self, widget: &gtk4::Widget) {
         if widget.parent().as_ref() == Some(self.control_box.upcast_ref()) {
-            if matches!(self.layout, RowLayout::Property) {
-                self.hide_sdk_duplicate_labels(widget);
-            }
+            self.hide_sdk_duplicate_labels(widget);
             return;
         }
         if widget.parent().is_some() {
             widget.unparent();
         }
         self.control_box.append(widget);
-        if matches!(self.layout, RowLayout::Property) {
-            self.hide_sdk_duplicate_labels(widget);
-        }
+        self.hide_sdk_duplicate_labels(widget);
     }
 
-    /// Property rows present the control's name and scope in the host labels
-    /// box, so the SDK view's own heading and scope helper would duplicate
-    /// them on the value side. Suppress those two nodes; the value, editor or
-    /// selection and their reasons stay in the SDK view.
+    /// Host rows carry the control name, scope, state and unique reason in the
+    /// left column, so the SDK view's own heading and direct helper labels
+    /// would duplicate them on the right. Keep the value, editor, selection
+    /// and option-level reasons intact; only the duplicated wrapper text is
+    /// suppressed.
     fn hide_sdk_duplicate_labels(&self, widget: &gtk4::Widget) {
-        let Some(heading) = find_widget_by_name(widget, "focus:heading") else {
+        if matches!(self.layout, RowLayout::Notice) {
             return;
-        };
-        heading.set_visible(false);
-        // The SDK's own focus fallback must not land on the hidden heading;
-        // the host row title carries the equivalent focusable entry (S4).
-        heading.set_focusable(false);
-        let Some(scope_text) = self
-            .scope
-            .as_ref()
-            .map(|scope| scope.text().to_string())
-            .filter(|text| !text.is_empty())
+        }
+        if matches!(self.layout, RowLayout::Property | RowLayout::SplitAction) {
+            if let Some(heading) = find_widget_by_name(widget, "focus:heading") {
+                heading.set_visible(false);
+                // The SDK's own focus fallback must not land on the hidden
+                // heading; the host row title carries the focusable entry (S4).
+                heading.set_focusable(false);
+            }
+        }
+        let Some(content) = widget
+            .first_child()
+            .filter(|child| child.next_sibling().is_none())
         else {
             return;
         };
-        if let Some(helper) = find_first_secondary_label(widget, &scope_text) {
-            helper.set_visible(false);
+        let mut child = content.first_child();
+        while let Some(node) = child {
+            child = node.next_sibling();
+            if node.has_css_class("luwe-secondary")
+                || (self.hide_empty_disabled_entry && node.is::<gtk4::Entry>())
+            {
+                node.set_visible(false);
+            }
         }
     }
 
@@ -1043,6 +1070,7 @@ struct WindowUi {
     sample_preview: GtkBox,
     sample_preview_visible: bool,
     sample_preview_state: Option<SamplePreview>,
+    sample_preview_narrow: Option<bool>,
     controls_box: GtkBox,
     groups_box: GtkBox,
     categories_box: GtkBox,
@@ -1094,6 +1122,8 @@ impl WindowUi {
         title_box.set_widget_name(PAGE_FOCUS_NAME);
         title_box.set_accessible_role(gtk4::AccessibleRole::Heading);
         title_box.add_css_class("settings-title-box");
+        title_box.set_hexpand(false);
+        title_box.set_halign(gtk4::Align::Start);
         let title_label = Label::new(Some(""));
         title_label.set_wrap(true);
         title_label.set_xalign(0.0);
@@ -1152,6 +1182,7 @@ impl WindowUi {
             sample_preview,
             sample_preview_visible: false,
             sample_preview_state: None,
+            sample_preview_narrow: None,
             controls_box,
             groups_box,
             categories_box,
@@ -1181,7 +1212,7 @@ impl WindowUi {
             Orientation::Horizontal
         });
         self.sidebar_scroller
-            .set_width_request(if narrow { -1 } else { 230 });
+            .set_width_request(if narrow { -1 } else { 228 });
         self.sidebar_scroller.set_hexpand(narrow);
         self.sidebar_scroller.set_vexpand(!narrow);
         // In narrow mode the sidebar is a single toggle button, so it must
@@ -1208,11 +1239,19 @@ impl WindowUi {
             self.sidebar_scroller.set_margin_bottom(16);
             self.sidebar_scroller.set_margin_start(16);
             self.sidebar_scroller.set_margin_end(12);
-            self.content.set_margin_top(20);
-            self.content.set_margin_bottom(24);
-            self.content.set_margin_start(24);
-            self.content.set_margin_end(24);
+            self.content.set_margin_top(24);
+            self.content.set_margin_bottom(28);
+            self.content.set_margin_start(28);
+            self.content.set_margin_end(28);
         }
+        self.sample_preview.set_halign(if narrow {
+            gtk4::Align::Fill
+        } else {
+            gtk4::Align::Start
+        });
+        self.sample_preview.set_hexpand(narrow);
+        self.sample_preview
+            .set_size_request(if narrow { -1 } else { 380 }, -1);
         self.content_controls.set_narrow(narrow);
     }
 
@@ -1277,11 +1316,11 @@ impl WindowUi {
         let sidebar_models = if narrow {
             let (label, action) = if controller.categories_open() {
                 (
-                    "返回当前页",
+                    "← 返回当前页",
                     format!("nav:{}", controller.current_page().id()),
                 )
             } else {
-                ("分类", "nav:categories".to_string())
+                ("← 分类", "nav:categories".to_string())
             };
             vec![button_control(
                 "narrow.category_toggle",
@@ -1301,6 +1340,7 @@ impl WindowUi {
             revision,
             &self.ui_events,
         );
+        self.decorate_sidebar();
 
         self.title_box
             .update_property(&[Property::Label(view.title.as_str())]);
@@ -1390,6 +1430,40 @@ impl WindowUi {
         }
     }
 
+    fn decorate_sidebar(&self) {
+        for bound in &self.sidebar_controls.views {
+            match bound.id.as_str() {
+                "search" => {
+                    // The search label stays mounted so a query cannot erase
+                    // it; only the placeholder carries the broader prompt.
+                    if let Some(heading) = find_widget_by_name(bound.view.widget(), "focus:heading")
+                    {
+                        heading.set_visible(true);
+                        heading.set_focusable(false);
+                    }
+                    if let Some(entry) = find_entry(bound.view.widget()) {
+                        entry.set_placeholder_text(Some("搜索全部分类"));
+                        entry.set_primary_icon_name(Some("system-search-symbolic"));
+                        entry.update_property(&[Property::Label("搜索分类")]);
+                    }
+                }
+                "navigation" => {
+                    if let Some(heading) = find_widget_by_name(bound.view.widget(), "focus:heading")
+                    {
+                        heading.set_visible(false);
+                        heading.set_focusable(false);
+                    }
+                }
+                "narrow.category_toggle" => {
+                    if let Some(button) = find_button(bound.view.widget()) {
+                        button.set_halign(gtk4::Align::Start);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     // The sample preview is a read-only presentation built only from the
     // controller's draft sample; it never changes effective shell tokens or
     // the bound SDK controls.
@@ -1403,15 +1477,21 @@ impl WindowUi {
                 }
                 self.sample_preview_visible = false;
                 self.sample_preview_state = None;
+                self.sample_preview_narrow = None;
             }
             return;
         }
+        let narrow = controller.narrow_now();
         let sample = controller.sample_preview();
-        if self.sample_preview_visible && self.sample_preview_state.as_ref() == Some(&sample) {
+        if self.sample_preview_visible
+            && self.sample_preview_state.as_ref() == Some(&sample)
+            && self.sample_preview_narrow == Some(narrow)
+        {
             return;
         }
         self.sample_preview_visible = true;
         self.sample_preview_state = Some(sample.clone());
+        self.sample_preview_narrow = Some(narrow);
         self.sample_preview.set_visible(true);
         while let Some(child) = self.sample_preview.first_child() {
             child.unparent();
@@ -1429,7 +1509,10 @@ impl WindowUi {
         let stage = GtkBox::new(Orientation::Vertical, 0);
         stage.add_css_class("settings-sample-stage");
         stage.add_css_class(theme_class);
-        stage.set_hexpand(true);
+        // Wide previews keep a compact card width so the page controls stay
+        // above the fold; a hexpanding child would stretch the preview to the
+        // full content width despite the host width request.
+        stage.set_hexpand(narrow);
         stage.set_halign(gtk4::Align::Fill);
 
         let card = GtkBox::new(Orientation::Vertical, 8);
@@ -1440,7 +1523,7 @@ impl WindowUi {
         let wallpaper_box = GtkBox::new(Orientation::Vertical, 0);
         wallpaper_box.add_css_class("settings-sample-wallpaper");
         wallpaper_box.add_css_class(theme_class);
-        wallpaper_box.set_height_request(110);
+        wallpaper_box.set_height_request(96);
         wallpaper_box.set_hexpand(true);
         wallpaper_box.set_valign(gtk4::Align::Fill);
         if let Some(wallpaper) = &sample.wallpaper {
@@ -1475,9 +1558,11 @@ impl WindowUi {
         accent_row.append(&accent_name);
         card.append(&accent_row);
 
-        let caption = sample_preview_caption(&sample);
+        let caption = sample_preview_caption_lines(&sample);
         let caption_label = Label::new(Some(&caption));
+        caption_label.add_css_class("settings-sample-caption");
         caption_label.set_wrap(true);
+        caption_label.set_max_width_chars(28);
         caption_label.set_xalign(0.0);
         caption_label.set_halign(gtk4::Align::Start);
         card.append(&caption_label);
@@ -1580,25 +1665,61 @@ fn sample_accent_class(accent: &str) -> &'static str {
     }
 }
 
-fn sample_preview_caption(sample: &SamplePreview) -> String {
-    format!(
-        "主题 {} · 强调色 {} · 壁纸 {} · 大文本 {} · 高对比 {} · 减少透明 {} · 减少动画 {}",
-        sample_theme_label(sample.display_tokens.theme),
-        sample_accent_label(&sample.accent),
-        if sample.wallpaper.is_some() {
-            "已选择"
+fn sample_caption_segments(sample: &SamplePreview) -> Vec<String> {
+    vec![
+        format!("主题 {}", sample_theme_label(sample.display_tokens.theme)),
+        format!("强调色 {}", sample_accent_label(&sample.accent)),
+        format!(
+            "壁纸 {}",
+            if sample.wallpaper.is_some() {
+                "已选择"
+            } else {
+                "主题背景色"
+            }
+        ),
+        format!("大文本 {}", if sample.large_text { "开" } else { "关" }),
+        format!("高对比 {}", if sample.high_contrast { "开" } else { "关" }),
+        format!(
+            "减少透明 {}",
+            if sample.reduce_transparency {
+                "开"
+            } else {
+                "关"
+            }
+        ),
+        format!(
+            "减少动画 {}",
+            if sample.reduce_motion { "开" } else { "关" }
+        ),
+    ]
+}
+
+// A wrapping label's natural width is measured against the available height,
+// so a wide preview would stretch to the unwrapped caption length. Breaking at
+// segment boundaries keeps the compact card width while narrow mode can still
+// wrap any line that exceeds its column.
+fn sample_preview_caption_lines(sample: &SamplePreview) -> String {
+    const LINE_CHAR_BUDGET: usize = 26;
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for segment in sample_caption_segments(sample) {
+        let candidate_len = if current.is_empty() {
+            segment.chars().count()
         } else {
-            "主题背景色"
-        },
-        if sample.large_text { "开" } else { "关" },
-        if sample.high_contrast { "开" } else { "关" },
-        if sample.reduce_transparency {
-            "开"
-        } else {
-            "关"
-        },
-        if sample.reduce_motion { "开" } else { "关" },
-    )
+            current.chars().count() + 3 + segment.chars().count()
+        };
+        if !current.is_empty() && candidate_len > LINE_CHAR_BUDGET {
+            lines.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push_str(" · ");
+        }
+        current.push_str(&segment);
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines.join("\n")
 }
 
 fn has_confirmation_dialog(controls: &[ControlModel]) -> bool {
@@ -1666,14 +1787,20 @@ fn focus_named_in(root: &gtk4::Widget, name: &str) -> bool {
 }
 
 /// When a rebuild drops the previously focused editor or option, prefer the
-/// equivalent entry, then the row's visible title (S4). Returns `false` when
-/// neither exists so the caller can fall back to the page heading.
+/// equivalent entry, then the row's visible title (S4). A search clear button
+/// also drops on clear, so focus stays in the search input (VIS-03). Returns
+/// `false` when none exists so the caller can fall back to the page heading.
 fn restore_focus_after_sync(
     root: &gtk4::Widget,
     focused_before: &str,
     row_title: Option<&str>,
 ) -> bool {
     if focus_named_in(root, focused_before) {
+        return true;
+    }
+    if focused_before == "focus:action:search:clear"
+        && focus_named_in(root, "focus:action:search:query")
+    {
         return true;
     }
     row_title.is_some_and(|title| focus_named_in(root, title))
@@ -1707,24 +1834,6 @@ fn find_widget_by_name(widget: &gtk4::Widget, name: &str) -> Option<gtk4::Widget
     None
 }
 
-fn find_first_secondary_label(widget: &gtk4::Widget, text: &str) -> Option<gtk4::Widget> {
-    if widget.has_css_class("luwe-secondary") {
-        if let Ok(label) = widget.clone().downcast::<Label>() {
-            if label.text().as_str() == text {
-                return Some(widget.clone());
-            }
-        }
-    }
-    let mut child = widget.first_child();
-    while let Some(candidate) = child {
-        if let Some(found) = find_first_secondary_label(&candidate, text) {
-            return Some(found);
-        }
-        child = candidate.next_sibling();
-    }
-    None
-}
-
 fn find_entry(widget: &gtk4::Widget) -> Option<gtk4::Entry> {
     if let Ok(entry) = widget.clone().downcast::<gtk4::Entry>() {
         return Some(entry);
@@ -1732,6 +1841,20 @@ fn find_entry(widget: &gtk4::Widget) -> Option<gtk4::Entry> {
     let mut child = widget.first_child();
     while let Some(candidate) = child {
         if let Some(found) = find_entry(&candidate) {
+            return Some(found);
+        }
+        child = candidate.next_sibling();
+    }
+    None
+}
+
+fn find_button(widget: &gtk4::Widget) -> Option<gtk4::Button> {
+    if let Ok(button) = widget.clone().downcast::<gtk4::Button>() {
+        return Some(button);
+    }
+    let mut child = widget.first_child();
+    while let Some(candidate) = child {
+        if let Some(found) = find_button(&candidate) {
             return Some(found);
         }
         child = candidate.next_sibling();
@@ -1930,12 +2053,12 @@ headerbar.settings-hc windowcontrols button {
   font-weight: 600;
 }
 .settings-page-title {
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 600;
 }
 .settings-title-box {
-  padding: 2px 4px;
-  border-radius: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
 }
 .settings-title-box:focus {
   box-shadow: 0 0 0 2px #0067C0;
@@ -1977,11 +2100,19 @@ headerbar.settings-hc windowcontrols button {
 }
 .settings-row-title {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   color: #1B1B1F;
 }
 .settings-row-scope {
   font-size: 13px;
+  color: #5D6470;
+}
+.settings-row-separator {
+  font-size: 13px;
+  color: #5D6470;
+}
+.settings-row-detail {
+  font-size: 12px;
   color: #5D6470;
 }
 .settings-row-state {
@@ -1989,27 +2120,24 @@ headerbar.settings-hc windowcontrols button {
   font-weight: 600;
   color: #5D6470;
 }
-.settings-setting-row.settings-row-disabled {
-  background-color: #F8F9FC;
-  border-width: 1px;
-  border-style: dashed;
-  border-color: #D7DCE8;
+.settings-row-labels:focus {
+  box-shadow: 0 0 0 2px #0067C0;
+  border-radius: 6px;
+}
+.settings-setting-row.settings-row-disabled,
+.settings-setting-row.settings-row-readonly {
+  background-color: transparent;
 }
 .settings-row-disabled .settings-row-title,
-.settings-row-disabled .settings-row-scope {
+.settings-row-disabled .settings-row-scope,
+.settings-row-disabled .settings-row-separator,
+.settings-row-disabled .settings-row-detail,
+.settings-row-disabled .settings-row-state {
   color: #5D6470;
-}
-.settings-setting-row.settings-row-readonly {
-  background-color: #F8F9FC;
-  border-width: 1px;
-  border-style: solid;
-  border-color: #D7DCE8;
 }
 .settings-setting-row.settings-row-waiting {
   background-color: #FFF4D6;
-  border-width: 1px;
-  border-style: solid;
-  border-color: #D7DCE8;
+  box-shadow: inset 3px 0 0 #1B1B1F;
 }
 .settings-setting-row.settings-row-waiting .settings-row-state {
   color: #1B1B1F;
@@ -2018,29 +2146,27 @@ headerbar.settings-hc windowcontrols button {
 .settings-setting-row.settings-row-failed,
 .settings-setting-row.settings-row-unknown {
   background-color: #FFEBED;
-  border-width: 1px;
-  border-style: solid;
-  border-color: #B3261E;
+  box-shadow: inset 3px 0 0 #B3261E;
 }
 .settings-setting-row.settings-row-rejected .settings-row-state,
 .settings-setting-row.settings-row-failed .settings-row-state,
-.settings-setting-row.settings-row-unknown .settings-row-state {
+.settings-setting-row.settings-row-unknown .settings-row-state,
+.settings-setting-row.settings-row-rejected .settings-row-detail,
+.settings-setting-row.settings-row-failed .settings-row-detail,
+.settings-setting-row.settings-row-unknown .settings-row-detail {
   color: #B3261E;
 }
 .settings-setting-row.settings-row-partial {
   background-color: #FFF4D6;
-  border-width: 2px;
-  border-style: solid;
-  border-color: #B3261E;
+  box-shadow: inset 3px 0 0 #B3261E;
 }
-.settings-setting-row.settings-row-partial .settings-row-state {
+.settings-setting-row.settings-row-partial .settings-row-state,
+.settings-setting-row.settings-row-partial .settings-row-detail {
   color: #B3261E;
 }
 .settings-setting-row.settings-row-success {
   background-color: #FFFFFF;
-  border-width: 1px;
-  border-style: solid;
-  border-color: #087F5B;
+  box-shadow: inset 3px 0 0 #087F5B;
 }
 .settings-setting-row.settings-row-success .settings-row-state {
   color: #087F5B;
@@ -2145,7 +2271,7 @@ headerbar.settings-hc windowcontrols button {
 }
 .settings-sample-wallpaper {
   border-radius: 8px;
-  min-height: 110px;
+  min-height: 96px;
   background-color: #F8F9FC;
 }
 .settings-sample-wallpaper.sample-dark {
@@ -2217,6 +2343,8 @@ headerbar.settings-hc windowcontrols button {
   color: #F5F5F5;
 }
 .settings-dark .settings-row-scope,
+.settings-dark .settings-row-separator,
+.settings-dark .settings-row-detail,
 .settings-dark .settings-row-state {
   color: #C4C7CC;
 }
@@ -2225,16 +2353,21 @@ headerbar.settings-hc windowcontrols button {
 }
 .settings-dark .settings-setting-row.settings-row-disabled,
 .settings-dark .settings-setting-row.settings-row-readonly {
-  background-color: #202124;
-  border-color: #4A4D54;
+  background-color: transparent;
 }
 .settings-dark .settings-row-disabled .settings-row-title,
-.settings-dark .settings-row-disabled .settings-row-scope {
+.settings-dark .settings-row-disabled .settings-row-scope,
+.settings-dark .settings-row-disabled .settings-row-separator,
+.settings-dark .settings-row-disabled .settings-row-detail,
+.settings-dark .settings-row-disabled .settings-row-state {
+  color: #C4C7CC;
+}
+.settings-dark .settings-row-readonly .settings-row-state {
   color: #C4C7CC;
 }
 .settings-dark .settings-setting-row.settings-row-waiting {
   background-color: #4D4024;
-  border-color: #4A4D54;
+  box-shadow: inset 3px 0 0 #F5F5F5;
 }
 .settings-dark .settings-setting-row.settings-row-waiting .settings-row-state {
   color: #F5F5F5;
@@ -2243,26 +2376,33 @@ headerbar.settings-hc windowcontrols button {
 .settings-dark .settings-setting-row.settings-row-failed,
 .settings-dark .settings-setting-row.settings-row-unknown {
   background-color: #4E2B2F;
-  border-color: #FFB4AB;
+  box-shadow: inset 3px 0 0 #FFB4AB;
 }
 .settings-dark .settings-setting-row.settings-row-partial {
   background-color: #4D4024;
-  border-color: #FFB4AB;
+  box-shadow: inset 3px 0 0 #FFB4AB;
 }
 .settings-dark .settings-setting-row.settings-row-rejected .settings-row-state,
 .settings-dark .settings-setting-row.settings-row-failed .settings-row-state,
 .settings-dark .settings-setting-row.settings-row-unknown .settings-row-state,
-.settings-dark .settings-setting-row.settings-row-partial .settings-row-state {
+.settings-dark .settings-setting-row.settings-row-partial .settings-row-state,
+.settings-dark .settings-setting-row.settings-row-rejected .settings-row-detail,
+.settings-dark .settings-setting-row.settings-row-failed .settings-row-detail,
+.settings-dark .settings-setting-row.settings-row-unknown .settings-row-detail,
+.settings-dark .settings-setting-row.settings-row-partial .settings-row-detail {
   color: #FFB4AB;
 }
 .settings-dark .settings-setting-row.settings-row-success {
   background-color: #2B2D31;
-  border-color: #8BD5B3;
+  box-shadow: inset 3px 0 0 #8BD5B3;
 }
 .settings-dark .settings-setting-row.settings-row-success .settings-row-state {
   color: #8BD5B3;
 }
 .settings-dark .settings-title-box:focus {
+  box-shadow: 0 0 0 2px #8AB4F8;
+}
+.settings-dark .settings-row-labels:focus {
   box-shadow: 0 0 0 2px #8AB4F8;
 }
 .settings-hc {
@@ -2291,6 +2431,8 @@ headerbar.settings-hc windowcontrols button {
 .settings-hc .settings-group-title,
 .settings-hc .settings-row-title,
 .settings-hc .settings-row-scope,
+.settings-hc .settings-row-separator,
+.settings-hc .settings-row-detail,
 .settings-hc .settings-row-state {
   color: @theme_fg_color;
 }
@@ -2306,13 +2448,8 @@ headerbar.settings-hc windowcontrols button {
 .settings-hc .settings-setting-row.settings-row-partial,
 .settings-hc .settings-setting-row.settings-row-success {
   background-color: @theme_bg_color;
-  border-width: 2px;
-  border-style: solid;
-  border-color: @theme_fg_color;
+  box-shadow: inset 4px 0 0 @theme_fg_color;
   color: @theme_fg_color;
-}
-.settings-hc .settings-setting-row.settings-row-disabled {
-  border-style: dashed;
 }
 .settings-hc .settings-setting-row.settings-row-disabled .settings-row-state,
 .settings-hc .settings-setting-row.settings-row-readonly .settings-row-state,
@@ -2325,7 +2462,10 @@ headerbar.settings-hc windowcontrols button {
   color: @theme_fg_color;
 }
 .settings-hc .settings-title-box:focus {
-  box-shadow: 0 0 0 3px @theme_fg_color;
+  box-shadow: 0 0 0 3px @theme_selected_bg_color;
+}
+.settings-hc .settings-row-labels:focus {
+  box-shadow: 0 0 0 3px @theme_selected_bg_color;
 }
 .settings-narrow .settings-sidebar {
   border-right-width: 0;
@@ -2352,10 +2492,13 @@ headerbar.settings-hc windowcontrols button {
   font-size: 18px;
 }
 .settings-large-text .settings-page-title {
-  font-size: 30px;
+  font-size: 32px;
 }
 .settings-large-text .settings-scope {
   font-size: 16px;
+}
+.settings-large-text .settings-row-detail {
+  font-size: 15px;
 }
 .settings-large-text .settings-group-title {
   font-size: 20px;
@@ -2431,12 +2574,12 @@ fn self_check() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        confirmation_focus_target, find_entry, find_widget_by_name, focused_name,
+        confirmation_focus_target, find_button, find_entry, find_widget_by_name, focused_name,
         focused_row_title, live_search_widget_matches, parse_launch_options,
-        restore_focus_after_sync, sample_accent_class, sample_card_classes, sample_preview_caption,
-        sdk_event_superseded_by_host_search, shell_classes, EntrySnapshot, FieldState,
-        LaunchOptions, Orientation, RowLayout, RowWidget, WindowUi, PAGE_FOCUS_NAME,
-        ROW_STATE_CLASSES, SHELL_CSS,
+        restore_focus_after_sync, sample_accent_class, sample_card_classes,
+        sample_preview_caption_lines, sdk_event_superseded_by_host_search, shell_classes,
+        EntrySnapshot, FieldState, LaunchOptions, Orientation, RowLayout, RowWidget, WindowUi,
+        PAGE_FOCUS_NAME, ROW_STATE_CLASSES, SHELL_CSS,
     };
     use gtk4::prelude::*;
     use luwe_sdk_controls::{
@@ -2914,40 +3057,57 @@ mod tests {
                 Some("@theme_fg_color".to_string()),
                 "high-contrast {state} badge must use the effective foreground"
             );
+            let chain = vec![
+                vec!["settings-root", "settings-hc"],
+                vec!["settings-setting-row", state_class.as_str()],
+            ];
+            assert_eq!(
+                resolve_css(&rules, &chain, "background-color"),
+                Some("@theme_bg_color".to_string()),
+                "high-contrast {state} row must stay on the system canvas"
+            );
+            assert_eq!(
+                resolve_css(&rules, &chain, "box-shadow"),
+                Some("inset 4px 0 0 @theme_fg_color".to_string()),
+                "high-contrast {state} row must keep a non-color state bar"
+            );
         }
-        let chain = vec![
-            vec!["settings-root", "settings-hc"],
-            vec!["settings-setting-row", "settings-row-disabled"],
-        ];
-        assert_eq!(
-            resolve_css(&rules, &chain, "border-style"),
-            Some("dashed".to_string()),
-            "high-contrast disabled rows keep the dashed border"
-        );
-        let chain = vec![
-            vec!["settings-root", "settings-light"],
-            vec!["settings-setting-row", "settings-row-disabled"],
-        ];
-        assert_eq!(
-            resolve_css(&rules, &chain, "border-style"),
-            Some("dashed".to_string()),
-            "light disabled rows keep the dashed border"
-        );
-        let chain = vec![
-            vec!["settings-root", "settings-dark"],
-            vec!["settings-setting-row", "settings-row-disabled"],
-        ];
-        assert_eq!(
-            resolve_css(&rules, &chain, "border-style"),
-            Some("dashed".to_string()),
-            "dark disabled rows keep the dashed border"
-        );
+        for (theme, expected_title) in [("settings-light", "#5D6470"), ("settings-dark", "#C4C7CC")]
+        {
+            let chain = vec![
+                vec!["settings-root", theme],
+                vec!["settings-setting-row", "settings-row-disabled"],
+                vec!["settings-row-title"],
+            ];
+            assert_eq!(
+                resolve_css(&rules, &chain, "color"),
+                Some(expected_title.to_string()),
+                "{theme} disabled row title stays secondary without a dashed outline"
+            );
+        }
+        for (theme, expected_ring) in [
+            ("settings-light", "0 0 0 2px #0067C0"),
+            ("settings-dark", "0 0 0 2px #8AB4F8"),
+            ("settings-hc", "0 0 0 3px @theme_selected_bg_color"),
+        ] {
+            let chain = vec![
+                vec!["settings-root", theme],
+                vec!["settings-row-labels:focus"],
+            ];
+            assert_eq!(
+                resolve_css(&rules, &chain, "box-shadow"),
+                Some(expected_ring.to_string()),
+                "{theme} row title must show a visible focus ring"
+            );
+        }
     }
 
     #[test]
     fn host_group_css_light_and_dark_badge_colors_are_distinct_per_state() {
         let rules = parse_css_rules(SHELL_CSS);
         let state_classes = [
+            ("disabled", "#5D6470"),
+            ("readonly", "#5D6470"),
             ("waiting", "#1B1B1F"),
             ("rejected", "#B3261E"),
             ("failed", "#B3261E"),
@@ -2969,6 +3129,8 @@ mod tests {
             );
         }
         let dark = [
+            ("disabled", "#C4C7CC"),
+            ("readonly", "#C4C7CC"),
             ("waiting", "#F5F5F5"),
             ("rejected", "#FFB4AB"),
             ("failed", "#FFB4AB"),
@@ -3011,6 +3173,7 @@ mod tests {
             state_text: None,
             title: Some(title.to_string()),
             scope: scope.map(str::to_string),
+            detail: None,
         }
     }
 
@@ -3032,6 +3195,7 @@ mod tests {
             state_text: None,
             title: Some(title.to_string()),
             scope: Some(scope.to_string()),
+            detail: None,
         }
     }
 
@@ -3142,6 +3306,21 @@ mod tests {
             current = parent.parent();
         }
         false
+    }
+
+    fn collect_widgets_with_class(
+        widget: &gtk4::Widget,
+        class: &str,
+        found: &mut Vec<gtk4::Widget>,
+    ) {
+        if widget.has_css_class(class) {
+            found.push(widget.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(candidate) = child {
+            collect_widgets_with_class(&candidate, class, found);
+            child = candidate.next_sibling();
+        }
     }
 
     #[gtk4::test]
@@ -3514,6 +3693,590 @@ mod tests {
     }
 
     #[gtk4::test]
+    fn gtk_disabled_property_row_hides_sdk_helpers_and_empty_entry() {
+        let mut row = RowWidget::new(RowLayout::Property);
+        let reason = "尚无 Seatloom 熄屏策略客户端与授权路径";
+        let control = luwe_settings::model::field_control(
+            "power.timeout.screen",
+            "power.timeout.screen",
+            "本席屏幕熄灭超时",
+            None,
+            Some("本席 · Seatloom"),
+            None,
+            luwe_settings::model::disabled(reason),
+            None,
+        );
+        let sections = luwe_settings::presentation::page_sections(PageId::PowerStorage, &[control]);
+        let sample = sections.groups[0].rows[0].clone();
+        let view = bind_field(
+            "power.timeout.screen",
+            "power.timeout.screen",
+            "本席屏幕熄灭超时",
+            None,
+            Some("本席 · Seatloom"),
+            None,
+            luwe_sdk_controls::Availability::Disabled {
+                reason: reason.to_string(),
+            },
+        );
+        row.update(&sample, false);
+        row.attach_control(view.widget());
+
+        let entry = find_entry(view.widget()).expect("disabled SDK field mounts an entry");
+        assert!(
+            !WidgetExt::is_visible(&entry),
+            "a disabled field without a model value must not leave an empty entry box"
+        );
+        let mut helpers = Vec::new();
+        collect_widgets_with_class(view.widget(), "luwe-secondary", &mut helpers);
+        assert!(
+            !helpers.is_empty(),
+            "the SDK view still owns the helper nodes that the host suppresses"
+        );
+        assert!(
+            helpers.iter().all(|helper| !helper.is_visible()),
+            "SDK helper nodes must be hidden once the host detail line carries the reason"
+        );
+        let detail = row
+            .detail
+            .clone()
+            .expect("property rows own a detail label");
+        assert!(detail.is_visible());
+        assert_eq!(
+            sample.detail.as_deref(),
+            Some(reason),
+            "the production presentation derives the disabled reason once"
+        );
+        assert_eq!(detail.text().as_str(), sample.detail.as_deref().unwrap());
+        let title_box = find_widget_by_name(
+            row.root.upcast_ref::<gtk4::Widget>(),
+            "focus:row-title:power.timeout.screen",
+        )
+        .expect("host row title box stays focusable");
+        assert!(title_box.is_visible() && title_box.is_focusable());
+    }
+
+    #[gtk4::test]
+    fn gtk_sidebar_keeps_search_label_and_restores_input_focus_after_clear() {
+        fn settle() {
+            for _ in 0..20 {
+                gtk4::glib::MainContext::default().iteration(false);
+            }
+        }
+
+        fn mounted_search(ui: &WindowUi) -> (gtk4::Widget, gtk4::Entry) {
+            let search = ui
+                .sidebar_controls
+                .views
+                .iter()
+                .find(|bound| bound.id == "search")
+                .expect("wide sidebar mounts the category search");
+            let heading = find_widget_by_name(search.view.widget(), "focus:heading")
+                .expect("SDK search view owns a heading");
+            let entry = find_entry(search.view.widget()).expect("SDK search view owns an entry");
+            (heading, entry)
+        }
+
+        fn mounted_clear_button(ui: &WindowUi) -> Option<gtk4::Button> {
+            ui.sidebar_controls
+                .views
+                .iter()
+                .find(|bound| bound.id == "search.clear")
+                .and_then(|bound| find_button(bound.view.widget()))
+        }
+
+        let mut controller = brightness_controller(true);
+        let app = gtk4::Application::builder()
+            .application_id("top.tsic.luwe.settings.test.sidebar")
+            .build();
+        let _ = app.register(None::<&gtk4::gio::Cancellable>);
+        let window = gtk4::ApplicationWindow::builder().application(&app).build();
+        window.set_default_size(1100, 680);
+        let mut ui = WindowUi::new();
+        window.set_child(Some(&ui.root));
+        ui.render(&controller, &window, None, None);
+        window.present();
+        let mut spins = 0;
+        while !window.is_realized() {
+            gtk4::glib::MainContext::default().iteration(false);
+            spins += 1;
+            assert!(spins < 10_000, "GTK window did not realize");
+        }
+        settle();
+
+        let (search_heading, entry) = mounted_search(&ui);
+        assert!(
+            search_heading.is_visible()
+                && !search_heading.is_focusable()
+                && find_label_with_text(&search_heading, "搜索分类").is_some(),
+            "the search label stays visible without taking focus"
+        );
+        assert_eq!(entry.placeholder_text().as_deref(), Some("搜索全部分类"));
+        assert_eq!(
+            entry.primary_icon_name().as_deref(),
+            Some("system-search-symbolic")
+        );
+
+        let navigation = ui
+            .sidebar_controls
+            .views
+            .iter()
+            .find(|bound| bound.id == "navigation")
+            .expect("wide sidebar mounts the category navigation");
+        let navigation_heading = find_widget_by_name(navigation.view.widget(), "focus:heading")
+            .expect("SDK navigation view owns a heading");
+        assert!(
+            !navigation_heading.is_visible() && !navigation_heading.is_focusable(),
+            "the navigation group heading must not duplicate the sidebar context"
+        );
+
+        // A matching query keeps the label mounted and filters to the match.
+        entry.set_text("声音");
+        for queued in ui.drain_events() {
+            controller.handle_event(queued);
+        }
+        assert_eq!(controller.visible_pages(), vec![PageId::Sound]);
+        ui.render(
+            &controller,
+            &window,
+            None,
+            Some("focus:action:search:query"),
+        );
+        settle();
+        let (search_heading, _) = mounted_search(&ui);
+        assert!(
+            search_heading.is_visible()
+                && find_label_with_text(&search_heading, "搜索分类").is_some(),
+            "a typed query must not hide the search label"
+        );
+        let navigation = ui
+            .sidebar_controls
+            .views
+            .iter()
+            .find(|bound| bound.id == "navigation")
+            .expect("a matching query keeps the navigation");
+        assert!(
+            find_label_with_text(navigation.view.widget(), "声音").is_some(),
+            "the matching category stays reachable"
+        );
+
+        // Activating the clear action clears the query and returns focus to
+        // the search entry instead of falling back to the page heading.
+        let clear = mounted_clear_button(&ui).expect("a typed query mounts a clear action");
+        assert!(clear.grab_focus(), "the clear action accepts focus");
+        settle();
+        assert_eq!(
+            focused_name(window.upcast_ref::<gtk4::Window>()).as_deref(),
+            Some("focus:action:search:clear")
+        );
+        clear.emit_clicked();
+        for queued in ui.drain_events() {
+            controller.handle_event(queued);
+        }
+        assert_eq!(controller.visible_pages(), PageId::ALL.to_vec());
+        ui.render(
+            &controller,
+            &window,
+            None,
+            Some("focus:action:search:clear"),
+        );
+        settle();
+        assert_eq!(
+            focused_name(window.upcast_ref::<gtk4::Window>()).as_deref(),
+            Some("focus:action:search:query"),
+            "clearing search leaves focus in the input"
+        );
+        assert!(
+            mounted_clear_button(&ui).is_none(),
+            "the clear action disappears after the query is cleared"
+        );
+
+        // A no-match query keeps both the persistent label and the clear path.
+        let (_, entry) = mounted_search(&ui);
+        entry.set_text("绝不存在的分类");
+        for queued in ui.drain_events() {
+            controller.handle_event(queued);
+        }
+        ui.render(
+            &controller,
+            &window,
+            None,
+            Some("focus:action:search:query"),
+        );
+        settle();
+        let (search_heading, _) = mounted_search(&ui);
+        assert!(
+            search_heading.is_visible()
+                && find_label_with_text(&search_heading, "搜索分类").is_some(),
+            "a no-match query must keep the search label"
+        );
+        assert!(
+            ui.sidebar_controls
+                .views
+                .iter()
+                .any(|bound| bound.id == "search.empty"
+                    && find_label_with_text(bound.view.widget(), "没有匹配的分类").is_some()),
+            "a no-match query renders the empty explanation"
+        );
+        assert!(
+            mounted_clear_button(&ui).is_some(),
+            "a no-match query keeps the clear action"
+        );
+        let clear = mounted_clear_button(&ui).expect("a no-match query mounts a clear action");
+        assert!(
+            clear.grab_focus(),
+            "the no-match clear action accepts focus"
+        );
+        settle();
+        clear.emit_clicked();
+        for queued in ui.drain_events() {
+            controller.handle_event(queued);
+        }
+        assert_eq!(controller.visible_pages(), PageId::ALL.to_vec());
+        ui.render(
+            &controller,
+            &window,
+            None,
+            Some("focus:action:search:clear"),
+        );
+        settle();
+        assert_eq!(
+            focused_name(window.upcast_ref::<gtk4::Window>()).as_deref(),
+            Some("focus:action:search:query"),
+            "clearing a no-match query leaves focus in the input"
+        );
+
+        controller.set_narrow(true);
+        ui.render(&controller, &window, None, None);
+        settle();
+        let toggle = ui
+            .sidebar_controls
+            .views
+            .iter()
+            .find(|bound| bound.id == "narrow.category_toggle")
+            .expect("narrow sidebar mounts the category toggle");
+        let button = find_button(toggle.view.widget()).expect("toggle mounts a button");
+        assert_eq!(
+            button.halign(),
+            gtk4::Align::Start,
+            "the narrow category toggle stays compact instead of centering at full width"
+        );
+        assert!(
+            find_label_with_text(toggle.view.widget(), "← 分类").is_some(),
+            "the narrow toggle shows the back-to-categories affordance"
+        );
+
+        controller.open_categories();
+        ui.render(&controller, &window, None, None);
+        settle();
+        let toggle = ui
+            .sidebar_controls
+            .views
+            .iter()
+            .find(|bound| bound.id == "narrow.category_toggle")
+            .expect("narrow sidebar mounts the category toggle");
+        let return_button =
+            find_button(toggle.view.widget()).expect("the narrow toggle mounts a button");
+        assert!(
+            find_label_with_text(toggle.view.widget(), "← 返回当前页").is_some(),
+            "the open category view returns to the current page"
+        );
+        return_button.emit_clicked();
+        for queued in ui.drain_events() {
+            controller.handle_event(queued);
+        }
+        assert!(!controller.categories_open());
+        assert_eq!(controller.page(), PageId::DisplayLayout);
+        ui.render(&controller, &window, None, None);
+        settle();
+        let toggle = ui
+            .sidebar_controls
+            .views
+            .iter()
+            .find(|bound| bound.id == "narrow.category_toggle")
+            .expect("narrow sidebar mounts the category toggle");
+        assert!(
+            find_label_with_text(toggle.view.widget(), "← 分类").is_some(),
+            "returning keeps the category back path available"
+        );
+    }
+
+    #[gtk4::test]
+    fn gtk_sample_preview_tracks_draft_values_and_wide_narrow_allocation() {
+        fn settle() {
+            for _ in 0..50 {
+                gtk4::glib::MainContext::default().iteration(false);
+            }
+        }
+
+        fn find_with_class(root: &gtk4::Widget, class: &str) -> Option<gtk4::Widget> {
+            let mut found = Vec::new();
+            collect_widgets_with_class(root, class, &mut found);
+            found.into_iter().next()
+        }
+
+        fn caption_text(preview: &gtk4::Widget) -> String {
+            let caption = find_with_class(preview, "settings-sample-caption")
+                .expect("mounted sample preview owns a caption label");
+            caption
+                .downcast::<gtk4::Label>()
+                .expect("sample caption is a label")
+                .text()
+                .to_string()
+        }
+
+        fn pump_frame() {
+            let main_loop = gtk4::glib::MainLoop::new(None, false);
+            let quit_loop = main_loop.clone();
+            gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(50), move || {
+                quit_loop.quit()
+            });
+            main_loop.run();
+            settle();
+        }
+
+        fn present_window(
+            app: &gtk4::Application,
+            ui: &mut WindowUi,
+            controller: &SettingsController,
+            width: i32,
+            height: i32,
+        ) -> gtk4::ApplicationWindow {
+            let window = gtk4::ApplicationWindow::builder().application(app).build();
+            // xvfb-run defaults to a 640x480 screen; the minimum size keeps
+            // the real 1100x680 and 360x620 allocations available there.
+            window.set_size_request(width, height);
+            window.set_default_size(width, height);
+            window.set_child(Some(&ui.root));
+            ui.render(controller, &window, None, None);
+            window.present();
+            let mut spins = 0;
+            while !window.is_realized()
+                || !window.is_mapped()
+                || window.width() < width
+                || window.height() < height
+                || ui.root.width() < width
+                || ui.root.height() < height
+            {
+                gtk4::glib::MainContext::default().iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                spins += 1;
+                assert!(
+                    spins < 1_000,
+                    "GTK window did not allocate {width}x{height}: window={}x{} root={}x{} realized={} mapped={}",
+                    window.width(),
+                    window.height(),
+                    ui.root.width(),
+                    ui.root.height(),
+                    window.is_realized(),
+                    window.is_mapped()
+                );
+            }
+            settle();
+            pump_frame();
+            window
+        }
+
+        super::install_shell_css();
+        let preferences =
+            SettingsPreferences::new(Box::new(MemoryStore::new()), Box::new(MemoryStore::new()));
+        let mut controller = SettingsController::new(
+            Box::new(OfflineServices::new("sample-preview-test")),
+            preferences,
+            Box::new(SdkFormatter),
+        );
+        controller.open_page(PageId::Appearance);
+
+        let app = gtk4::Application::builder()
+            .application_id("top.tsic.luwe.settings.test.sample-preview")
+            .build();
+        let _ = app.register(None::<&gtk4::gio::Cancellable>);
+        let mut ui = WindowUi::new();
+        let window = present_window(&app, &mut ui, &controller, 1100, 680);
+
+        let initial_caption = caption_text(ui.sample_preview.upcast_ref::<gtk4::Widget>());
+        assert!(
+            initial_caption.contains("主题 浅色"),
+            "the mounted preview reflects the opening draft: {initial_caption}"
+        );
+        let stage = find_with_class(
+            ui.sample_preview.upcast_ref::<gtk4::Widget>(),
+            "settings-sample-stage",
+        )
+        .expect("preview mounts a stage");
+        let card = find_with_class(
+            ui.sample_preview.upcast_ref::<gtk4::Widget>(),
+            "settings-sample-card",
+        )
+        .expect("preview mounts a card");
+        let preview_width = ui.sample_preview.width();
+        let content_width = ui.content.width();
+        assert!(
+            preview_width < content_width,
+            "wide sample preview stays narrower than the content column: {preview_width} vs {content_width}"
+        );
+        assert!(
+            preview_width <= content_width * 3 / 4,
+            "wide sample preview must not stretch to the full content width: {preview_width} vs {content_width}"
+        );
+        assert!(stage.width() <= preview_width);
+        assert!(card.width() <= stage.width());
+
+        // Resizing with the same draft must rebuild the mounted stage instead
+        // of returning early on the unchanged sample.
+        controller.set_narrow(true);
+        ui.render(&controller, &window, None, None);
+        pump_frame();
+        let stage = find_with_class(
+            ui.sample_preview.upcast_ref::<gtk4::Widget>(),
+            "settings-sample-stage",
+        )
+        .expect("preview keeps a stage when switching to narrow layout");
+        assert!(
+            stage.hexpands(),
+            "switching to narrow layout rebuilds the stage to expand into the column"
+        );
+
+        // A real 360x620 narrow window keeps the preview in one column.
+        let mut narrow_ui = WindowUi::new();
+        let narrow_window = present_window(&app, &mut narrow_ui, &controller, 360, 620);
+        let narrow_preview = narrow_ui.sample_preview.upcast_ref::<gtk4::Widget>();
+        let narrow_stage = find_with_class(narrow_preview, "settings-sample-stage")
+            .expect("narrow preview mounts a stage");
+        let narrow_card = find_with_class(narrow_preview, "settings-sample-card")
+            .expect("narrow preview mounts a card");
+        assert!(
+            narrow_ui.sample_preview.width() >= narrow_ui.content.width() - 1,
+            "narrow preview fills the single content column: {} vs {}",
+            narrow_ui.sample_preview.width(),
+            narrow_ui.content.width()
+        );
+        let stage_bounds = narrow_stage
+            .compute_bounds(narrow_preview)
+            .expect("narrow stage reports its allocated bounds");
+        let card_bounds = narrow_card
+            .compute_bounds(narrow_stage.upcast_ref::<gtk4::Widget>())
+            .expect("narrow card reports its allocated bounds");
+        assert!(
+            stage_bounds.width() >= narrow_ui.sample_preview.width() as f32 - 1.0,
+            "narrow stage spans the preview column: {} vs {}",
+            stage_bounds.width(),
+            narrow_ui.sample_preview.width()
+        );
+        assert!(card_bounds.width() <= stage_bounds.width() + 0.5);
+        assert!(
+            card_bounds.width() > stage_bounds.width() / 2.0,
+            "narrow card spans the single column: {} vs {}",
+            card_bounds.width(),
+            stage_bounds.width()
+        );
+        let caption = find_with_class(narrow_preview, "settings-sample-caption")
+            .expect("narrow preview keeps its caption");
+        assert!(
+            caption.width() <= narrow_card.width(),
+            "narrow caption stays inside the card: {} vs {}",
+            caption.width(),
+            narrow_card.width()
+        );
+        assert!(
+            caption
+                .downcast::<gtk4::Label>()
+                .expect("sample caption is a label")
+                .text()
+                .lines()
+                .count()
+                > 1,
+            "the caption uses multiple lines so the single column remains compact"
+        );
+        narrow_window.destroy();
+
+        controller.set_narrow(false);
+        ui.render(&controller, &window, None, None);
+        pump_frame();
+        let stage = find_with_class(
+            ui.sample_preview.upcast_ref::<gtk4::Widget>(),
+            "settings-sample-stage",
+        )
+        .expect("preview keeps a stage in wide mode");
+        assert!(
+            !stage.hexpands(),
+            "wide mode rebuilds the stage without column expansion"
+        );
+        assert!(
+            ui.sample_preview.width() < ui.content.width(),
+            "switching back to wide keeps the preview compact: {} vs {}",
+            ui.sample_preview.width(),
+            ui.content.width()
+        );
+
+        // Different draft values update the mounted caption and card classes.
+        controller.edit_appearance_theme("dark");
+        controller.edit_appearance_accent("purple");
+        ui.render(&controller, &window, None, None);
+        settle();
+        let appearance_caption = caption_text(ui.sample_preview.upcast_ref::<gtk4::Widget>());
+        assert!(
+            appearance_caption.contains("主题 深色"),
+            "theme draft reaches the mounted caption: {appearance_caption}"
+        );
+        assert!(
+            appearance_caption.contains("强调色 紫色"),
+            "accent draft reaches the mounted caption: {appearance_caption}"
+        );
+        assert_ne!(appearance_caption, initial_caption);
+
+        controller.open_page(PageId::Accessibility);
+        controller.toggle_accessibility_preview(keys::HIGH_CONTRAST, true);
+        controller.toggle_accessibility_preview(keys::LARGE_TEXT, true);
+        controller.toggle_accessibility_preview(keys::REDUCE_TRANSPARENCY, true);
+        controller.toggle_accessibility_preview(keys::REDUCE_MOTION, true);
+        ui.render(&controller, &window, None, None);
+        settle();
+        let accessibility_caption = caption_text(ui.sample_preview.upcast_ref::<gtk4::Widget>());
+        for expected in [
+            "主题 高对比",
+            "强调色 紫色",
+            "大文本 开",
+            "高对比 开",
+            "减少透明 开",
+            "减少动画 开",
+        ] {
+            assert!(
+                accessibility_caption.contains(expected),
+                "mounted preview caption misses {expected}: {accessibility_caption}"
+            );
+        }
+        assert_eq!(
+            accessibility_caption,
+            sample_preview_caption_lines(&controller.sample_preview()),
+            "mounted caption matches the current draft sample exactly"
+        );
+        assert_ne!(accessibility_caption, appearance_caption);
+        let card = find_with_class(
+            ui.sample_preview.upcast_ref::<gtk4::Widget>(),
+            "settings-sample-card",
+        )
+        .expect("preview mounts a card");
+        for class in [
+            "sample-hc",
+            "sample-large-text",
+            "sample-reduce-transparency",
+            "sample-reduce-motion",
+        ] {
+            assert!(
+                card.has_css_class(class),
+                "mounted sample card missing class {class}"
+            );
+        }
+        let accent = find_with_class(
+            ui.sample_preview.upcast_ref::<gtk4::Widget>(),
+            "settings-sample-accent",
+        )
+        .expect("preview mounts an accent swatch");
+        assert!(accent.has_css_class("sample-accent-purple"));
+    }
+
+    #[gtk4::test]
     fn gtk_row_mounts_state_class_and_badge_from_outcome() {
         let mut row = RowWidget::new(RowLayout::Property);
         let confirmed = SettingRow {
@@ -3538,6 +4301,7 @@ mod tests {
             state_text: Some("已生效"),
             title: Some("Player · 流 s1".to_string()),
             scope: Some("仅此登录 · 应用音量".to_string()),
+            detail: None,
         };
         row.update(&confirmed, false);
         assert!(row.root.has_css_class("settings-row-success"));
@@ -3613,6 +4377,289 @@ mod tests {
         );
     }
 
+    #[gtk4::test]
+    fn gtk_high_contrast_distinguishes_foreground_highlight_state_bar_and_focus_outline() {
+        use gtk4::gsk;
+
+        fn collect_shadows(
+            node: &gsk::RenderNode,
+            outsets: &mut Vec<(gtk4::gdk::RGBA, f32)>,
+            insets: &mut Vec<(gtk4::gdk::RGBA, f32, f32)>,
+            colors: &mut Vec<gtk4::gdk::RGBA>,
+        ) {
+            if let Some(shadow) = node.downcast_ref::<gsk::OutsetShadowNode>() {
+                outsets.push((shadow.color(), shadow.spread()));
+            } else if let Some(shadow) = node.downcast_ref::<gsk::InsetShadowNode>() {
+                insets.push((shadow.color(), shadow.dx(), shadow.spread()));
+            } else if let Some(color) = node.downcast_ref::<gsk::ColorNode>() {
+                colors.push(color.color());
+            } else if let Some(container) = node.downcast_ref::<gsk::ContainerNode>() {
+                for index in 0..container.n_children() {
+                    collect_shadows(&container.child(index), outsets, insets, colors);
+                }
+            } else if let Some(clip) = node.downcast_ref::<gsk::ClipNode>() {
+                collect_shadows(&clip.child(), outsets, insets, colors);
+            } else if let Some(clip) = node.downcast_ref::<gsk::RoundedClipNode>() {
+                collect_shadows(&clip.child(), outsets, insets, colors);
+            } else if let Some(transform) = node.downcast_ref::<gsk::TransformNode>() {
+                collect_shadows(&transform.child(), outsets, insets, colors);
+            } else if let Some(opacity) = node.downcast_ref::<gsk::OpacityNode>() {
+                collect_shadows(&opacity.child(), outsets, insets, colors);
+            } else if let Some(debug) = node.downcast_ref::<gsk::DebugNode>() {
+                collect_shadows(&debug.child(), outsets, insets, colors);
+            } else if let Some(blur) = node.downcast_ref::<gsk::BlurNode>() {
+                collect_shadows(&blur.child(), outsets, insets, colors);
+            } else if let Some(shadow) = node.downcast_ref::<gsk::ShadowNode>() {
+                collect_shadows(&shadow.child(), outsets, insets, colors);
+            } else if let Some(blend) = node.downcast_ref::<gsk::BlendNode>() {
+                collect_shadows(&blend.bottom_child(), outsets, insets, colors);
+                collect_shadows(&blend.top_child(), outsets, insets, colors);
+            } else if let Some(cross) = node.downcast_ref::<gsk::CrossFadeNode>() {
+                collect_shadows(&cross.start_child(), outsets, insets, colors);
+                collect_shadows(&cross.end_child(), outsets, insets, colors);
+            }
+        }
+
+        struct WidgetSnapshot {
+            outsets: Vec<(gtk4::gdk::RGBA, f32)>,
+            insets: Vec<(gtk4::gdk::RGBA, f32, f32)>,
+            colors: Vec<gtk4::gdk::RGBA>,
+        }
+
+        fn snapshot_widget(widget: &impl IsA<gtk4::Widget>) -> WidgetSnapshot {
+            let widget = widget.as_ref();
+            let paintable = gtk4::WidgetPaintable::new(Some(widget));
+            let snapshot = gtk4::Snapshot::new();
+            paintable.snapshot(&snapshot, widget.width() as f64, widget.height() as f64);
+            let node = snapshot.to_node().expect("widget produces a render node");
+            let mut outsets = Vec::new();
+            let mut insets = Vec::new();
+            let mut colors = Vec::new();
+            collect_shadows(&node, &mut outsets, &mut insets, &mut colors);
+            WidgetSnapshot {
+                outsets,
+                insets,
+                colors,
+            }
+        }
+
+        fn settle() {
+            for _ in 0..30 {
+                gtk4::glib::MainContext::default().iteration(false);
+            }
+        }
+
+        // GtkWidgetPaintable snapshots the render node cached by the last
+        // frame, so a focused state must be drawn before it is inspected.
+        fn pump_frame() {
+            let main_loop = gtk4::glib::MainLoop::new(None, false);
+            let quit_loop = main_loop.clone();
+            gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(50), move || {
+                quit_loop.quit()
+            });
+            main_loop.run();
+            settle();
+        }
+
+        struct DisplayProviderGuard {
+            display: gtk4::gdk::Display,
+            provider: gtk4::CssProvider,
+        }
+        impl Drop for DisplayProviderGuard {
+            fn drop(&mut self) {
+                gtk4::style_context_remove_provider_for_display(&self.display, &self.provider);
+            }
+        }
+
+        super::install_shell_css();
+        let display = gtk4::gdk::Display::default().expect("display");
+        let provider = gtk4::CssProvider::new();
+        provider.load_from_data(
+            "@define-color theme_fg_color #112233;\n\
+             @define-color theme_bg_color #ffffff;\n\
+             @define-color theme_selected_bg_color #aa00ff;\n\
+             @define-color theme_selected_fg_color #00ee77;\n",
+        );
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+        );
+        let _guard = DisplayProviderGuard {
+            display: display.clone(),
+            provider,
+        };
+
+        let expected_fg = gtk4::gdk::RGBA::parse("#112233").expect("fg color");
+        let expected_bg = gtk4::gdk::RGBA::parse("#ffffff").expect("bg color");
+        let expected_highlight = gtk4::gdk::RGBA::parse("#aa00ff").expect("highlight color");
+        let expected_highlight_text =
+            gtk4::gdk::RGBA::parse("#00ee77").expect("highlight text color");
+        assert_ne!(expected_fg, expected_highlight);
+
+        let mut controller = brightness_controller(false);
+        controller.toggle_accessibility_preview(keys::HIGH_CONTRAST, true);
+        controller.apply_accessibility(keys::HIGH_CONTRAST, SaveScope::LoginOnly, None);
+        assert_eq!(controller.display_tokens().theme, Theme::HighContrast);
+
+        let app = gtk4::Application::builder()
+            .application_id("top.tsic.luwe.settings.test.hc-focus")
+            .build();
+        let _ = app.register(None::<&gtk4::gio::Cancellable>);
+        let window = gtk4::ApplicationWindow::builder().application(&app).build();
+        window.set_default_size(1100, 680);
+        let mut ui = WindowUi::new();
+        window.set_child(Some(&ui.root));
+        ui.render(&controller, &window, None, None);
+        window.present();
+        let mut spins = 0;
+        while !window.is_realized() || ui.title_box.width() == 0 {
+            gtk4::glib::MainContext::default().iteration(false);
+            spins += 1;
+            assert!(spins < 10_000, "GTK window did not realize");
+        }
+        settle();
+        pump_frame();
+
+        // High-contrast current navigation item uses Highlight background and
+        // HighlightText foreground, distinct from the plain foreground token.
+        let mut currents = Vec::new();
+        collect_widgets_with_class(
+            ui.sidebar.upcast_ref::<gtk4::Widget>(),
+            "luwe-current",
+            &mut currents,
+        );
+        let current_nav = currents
+            .into_iter()
+            .next()
+            .expect("sidebar mounts the current category item");
+        assert_eq!(
+            current_nav.style_context().color(),
+            expected_highlight_text,
+            "selected navigation item uses HighlightText foreground"
+        );
+        let nav_colors = snapshot_widget(&current_nav).colors;
+        assert!(
+            nav_colors.contains(&expected_highlight),
+            "selected navigation item renders Highlight background: {nav_colors:?}"
+        );
+
+        // Focus the page title: its text follows system foreground while the
+        // focus outline follows the frozen Highlight token.
+        assert!(ui.title_box.grab_focus(), "page title accepts focus");
+        settle();
+        assert!(ui.title_box.has_focus(), "page title holds focus");
+        pump_frame();
+        assert_eq!(
+            ui.title_label.style_context().color(),
+            expected_fg,
+            "page title text uses system foreground"
+        );
+        let title_snapshot = snapshot_widget(&ui.title_box);
+        let (title_outsets, title_insets, title_colors) = (
+            title_snapshot.outsets,
+            title_snapshot.insets,
+            title_snapshot.colors,
+        );
+        assert!(
+            title_outsets
+                .iter()
+                .any(|(color, spread)| *color == expected_highlight && *spread >= 2.5),
+            "focused page title must draw its focus ring in Highlight: {title_outsets:?}"
+        );
+        assert!(
+            !title_outsets.iter().any(|(color, _)| *color == expected_fg)
+                && !title_insets.iter().any(|(color, _, _)| *color == expected_fg)
+                && !title_colors.contains(&expected_fg),
+            "focused page title must not draw its focus outline in foreground: outsets={title_outsets:?} insets={title_insets:?} colors={title_colors:?}"
+        );
+
+        // Focus the mounted read-only brightness row title and verify:
+        // - state text uses system foreground
+        // - state bar uses a 4 px inset foreground bar
+        // - focus outline uses Highlight (distinct from the foreground bar)
+        let root = window.child().expect("window owns the host root");
+        let row_title = find_widget_by_name(&root, "focus:row-title:display.brightness.out-1")
+            .expect("mounted read-only row exposes its focusable row title");
+        assert!(row_title.has_css_class("settings-row-labels"));
+        let row_widget = row_title
+            .parent()
+            .and_then(|mut current| loop {
+                if current.has_css_class("settings-setting-row") {
+                    break Some(current);
+                }
+                current = current.parent()?;
+            })
+            .expect("row title belongs to a setting row");
+        assert!(row_widget.has_css_class("settings-row-readonly"));
+        let mut badges = Vec::new();
+        collect_widgets_with_class(&row_widget, "settings-row-state", &mut badges);
+        let badge = badges
+            .into_iter()
+            .next()
+            .expect("read-only row mounts a state word");
+        assert_eq!(
+            badge.style_context().color(),
+            expected_fg,
+            "high-contrast state text uses system foreground"
+        );
+
+        assert!(row_title.grab_focus(), "row title accepts focus");
+        settle();
+        assert!(row_title.has_focus(), "row title holds focus");
+        pump_frame();
+        let row_title_snapshot = snapshot_widget(&row_title);
+        let (row_title_outsets, row_title_insets, row_title_colors) = (
+            row_title_snapshot.outsets,
+            row_title_snapshot.insets,
+            row_title_snapshot.colors,
+        );
+        assert!(
+            row_title_outsets
+                .iter()
+                .any(|(color, spread)| *color == expected_highlight && *spread >= 2.5),
+            "focused row title must draw its focus ring in Highlight: {row_title_outsets:?}"
+        );
+        assert!(
+            !row_title_outsets.iter().any(|(color, _)| *color == expected_fg)
+                && !row_title_insets.iter().any(|(color, _, _)| *color == expected_fg),
+            "focused row title must not draw its focus outline in foreground: outsets={row_title_outsets:?} insets={row_title_insets:?} colors={row_title_colors:?}"
+        );
+
+        let row_snapshot = snapshot_widget(&row_widget);
+        let (row_outsets, row_insets, row_colors) = (
+            row_snapshot.outsets,
+            row_snapshot.insets,
+            row_snapshot.colors,
+        );
+        assert!(
+            row_outsets
+                .iter()
+                .any(|(color, spread)| *color == expected_highlight && *spread >= 2.5),
+            "the focused row's child title contributes its Highlight outline: {row_outsets:?}"
+        );
+        assert!(
+            row_insets
+                .iter()
+                .any(|(color, dx, _)| *color == expected_fg && (*dx - 4.0).abs() < 0.1),
+            "high-contrast state row keeps a 4 px inset foreground state bar: {row_insets:?}"
+        );
+        assert!(
+            !row_insets
+                .iter()
+                .any(|(color, _, _)| *color == expected_highlight),
+            "state bar stays distinct from the Highlight focus ring: {row_insets:?}"
+        );
+        assert!(
+            row_colors.contains(&expected_bg),
+            "high-contrast row background stays on the system canvas: {row_colors:?}"
+        );
+        assert!(
+            !row_colors.contains(&expected_highlight),
+            "Highlight stays reserved for the focus outline, not the row background: {row_colors:?}"
+        );
+    }
+
     #[test]
     fn login_apply_changes_host_presentation_but_preview_and_default_do_not() {
         let session = SharedStore(Rc::new(RefCell::new(MemoryStore::new())));
@@ -3683,15 +4730,72 @@ mod tests {
             reduce_motion: true,
             fallback_reason: None,
         };
-        let caption = sample_preview_caption(&sample);
+        let caption = sample_preview_caption_lines(&sample);
         assert!(caption.contains("主题 深色"));
         assert!(caption.contains("强调色 青色"));
         assert!(caption.contains("壁纸 已选择"));
         assert!(caption.contains("大文本 开"));
+        assert!(caption.contains("高对比 关"));
         assert!(caption.contains("减少透明 开"));
         assert!(caption.contains("减少动画 开"));
+        assert!(
+            caption.lines().count() > 1,
+            "the full sample caption must break into lines so the wide preview keeps a compact width"
+        );
+        assert!(
+            caption.lines().all(|line| line.chars().count() <= 26),
+            "each caption line stays within the compact card width: {caption}"
+        );
         assert_eq!(sample_accent_class("teal"), "sample-accent-teal");
         assert_eq!(sample_accent_class("unknown"), "sample-accent-blue");
+        assert_eq!(
+            sample_card_classes(&sample),
+            vec![
+                "settings-sample-card",
+                "sample-dark",
+                "sample-large-text",
+                "sample-reduce-transparency",
+                "sample-reduce-motion",
+            ]
+        );
+
+        let high_contrast = SamplePreview {
+            display_tokens: DisplayTokens {
+                theme: Theme::HighContrast,
+            },
+            accessibility: AccessibilityPreferences {
+                reduced_motion: false,
+            },
+            accent: "purple".into(),
+            wallpaper: None,
+            large_text: false,
+            high_contrast: true,
+            reduce_transparency: false,
+            reduce_motion: false,
+            fallback_reason: None,
+        };
+        let caption = sample_preview_caption_lines(&high_contrast);
+        assert!(caption.contains("主题 高对比"));
+        assert!(caption.contains("强调色 紫色"));
+        assert!(caption.contains("壁纸 主题背景色"));
+        assert!(caption.contains("大文本 关"));
+        assert!(caption.contains("高对比 开"));
+        assert!(caption.contains("减少透明 关"));
+        assert!(caption.contains("减少动画 关"));
+        assert_ne!(
+            caption,
+            sample_preview_caption_lines(&sample),
+            "different drafts must not share a fixed caption"
+        );
+        assert!(
+            caption.lines().all(|line| line.chars().count() <= 26),
+            "each caption line stays within the compact card width: {caption}"
+        );
+        assert_eq!(
+            sample_card_classes(&high_contrast),
+            vec!["settings-sample-card", "sample-hc"]
+        );
+        assert_eq!(sample_accent_class("purple"), "sample-accent-purple");
     }
 
     #[test]
