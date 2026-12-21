@@ -63,6 +63,7 @@ pub struct SettingRow {
     pub state_text: Option<&'static str>,
     pub title: Option<String>,
     pub scope: Option<String>,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +137,7 @@ pub fn page_sections_with_outcomes(
             .filter(|outcome| outcome.target == control_id)
             .cloned();
         let (state, state_text) = row_visual_state(control, outcome.as_ref());
+        let detail = row_detail(control, state_text, scope.as_deref(), title.as_deref());
         sections
             .groups
             .last_mut()
@@ -150,9 +152,132 @@ pub fn page_sections_with_outcomes(
                 state_text,
                 title,
                 scope,
+                detail,
             });
     }
     sections
+}
+
+/// The SDK control surface repeats availability, helper and status text in the
+/// action column. Host rows carry that text once in the left column, so gather
+/// the unique parts here and leave the duplicated nodes hidden.
+fn row_detail(
+    control: &ControlModel,
+    state_text: Option<&'static str>,
+    scope: Option<&str>,
+    title: Option<&str>,
+) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    match control {
+        ControlModel::Button(button) => {
+            push_detail_part(
+                &mut parts,
+                availability_reason(&button.availability),
+                state_text,
+                scope,
+                title,
+            );
+            if let BusinessStatus::Failed { reason } = &button.status {
+                push_detail_part(&mut parts, Some(reason), state_text, scope, title);
+            }
+            push_detail_part(
+                &mut parts,
+                button.helper_text.as_deref(),
+                state_text,
+                scope,
+                title,
+            );
+        }
+        ControlModel::Field(field) => {
+            push_detail_part(
+                &mut parts,
+                availability_reason(&field.availability),
+                state_text,
+                scope,
+                title,
+            );
+            push_detail_part(
+                &mut parts,
+                field.helper_text.as_deref(),
+                state_text,
+                scope,
+                title,
+            );
+        }
+        ControlModel::SelectionList(list) => {
+            push_detail_part(
+                &mut parts,
+                availability_reason(&list.availability),
+                state_text,
+                scope,
+                title,
+            );
+            push_detail_part(
+                &mut parts,
+                list.helper_text.as_deref(),
+                state_text,
+                scope,
+                title,
+            );
+        }
+        ControlModel::Switch(switch) => {
+            push_detail_part(
+                &mut parts,
+                availability_reason(&switch.availability),
+                state_text,
+                scope,
+                title,
+            );
+            if let BusinessStatus::Failed { reason } = &switch.status {
+                push_detail_part(&mut parts, Some(reason), state_text, scope, title);
+            }
+            push_detail_part(
+                &mut parts,
+                switch.helper_text.as_deref(),
+                state_text,
+                scope,
+                title,
+            );
+        }
+        ControlModel::NavigationGroup(_)
+        | ControlModel::MessageBar(_)
+        | ControlModel::ConfirmationDialog(_) => {}
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn availability_reason(availability: &Availability) -> Option<&str> {
+    match availability {
+        Availability::Enabled => None,
+        Availability::Disabled { reason } | Availability::ReadOnly { reason } => Some(reason),
+    }
+}
+
+fn push_detail_part<'a>(
+    parts: &mut Vec<&'a str>,
+    value: Option<&'a str>,
+    state_text: Option<&str>,
+    scope: Option<&str>,
+    title: Option<&str>,
+) {
+    let Some(raw) = value else {
+        return;
+    };
+    let trimmed = raw.trim();
+    let text = trimmed
+        .strip_prefix("Read-only:")
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    if text.is_empty()
+        || state_text.is_some_and(|state| state == text)
+        || scope.is_some_and(|value| value == text)
+        || title.is_some_and(|value| value == text)
+        || parts.iter().any(|existing| existing.contains(text))
+    {
+        return;
+    }
+    parts.retain(|existing| !text.contains(*existing));
+    parts.push(text);
 }
 
 pub fn row_layout(control: &ControlModel) -> (RowLayout, Option<String>, Option<String>) {

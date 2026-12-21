@@ -6045,6 +6045,165 @@ fn action_rows_pair_host_copy_with_sdk_buttons_only_when_distinct() {
 }
 
 #[test]
+fn row_detail_merges_unique_reasons_and_drops_sdk_duplicates() {
+    let repeated_helper = button_control(
+        "account.seat.assign",
+        "account.seat.assign",
+        "分配设备",
+        disabled("尚无 Seat 管理客户端与授权路径"),
+        BusinessStatus::Idle,
+        Some("尚无 Seat 管理客户端与授权路径".into()),
+    );
+    let sections = presentation::page_sections(PageId::AccountSeats, &[repeated_helper]);
+    let row = &sections.groups[0].rows[0];
+    assert_eq!(
+        row.detail.as_deref(),
+        Some("尚无 Seat 管理客户端与授权路径"),
+        "identical availability reason and SDK helper text collapse into one detail line"
+    );
+
+    let read_only_with_prefix = field_control(
+        "display.brightness.DP-1",
+        "display.brightness:DP-1",
+        "背光 · DP-1",
+        Some("%"),
+        Some("本席 · 该输出"),
+        Some("80"),
+        read_only("Read-only: 面板不可用"),
+        Some("面板不可用".into()),
+    );
+    let sections = presentation::page_sections(PageId::DisplayLayout, &[read_only_with_prefix]);
+    let row = &sections.groups[0].rows[0];
+    assert_eq!(
+        row.detail.as_deref(),
+        Some("面板不可用"),
+        "the SDK Read-only prefix is stripped and an identical helper line is not repeated"
+    );
+
+    let scope_reason = field_control(
+        "sound.device.volume.out1",
+        "sound.device.volume:out1",
+        "设备主音量",
+        None,
+        Some("仅此登录"),
+        Some("50"),
+        read_only("仅此登录"),
+        None,
+    );
+    let sections = presentation::page_sections(PageId::Sound, &[scope_reason]);
+    let row = &sections.groups[0].rows[0];
+    assert_eq!(
+        row.detail, None,
+        "an availability reason that only repeats the row scope is not shown again"
+    );
+
+    let failed_with_helper = button_control(
+        "display.apply",
+        "display.trial",
+        "应用布局候选",
+        Availability::Enabled,
+        BusinessStatus::Failed {
+            reason: "写入被拒绝".into(),
+        },
+        Some("请重试".into()),
+    );
+    let sections = presentation::page_sections(PageId::DisplayLayout, &[failed_with_helper]);
+    let row = &sections.groups[0].rows[0];
+    assert_eq!(
+        row.detail.as_deref(),
+        Some("写入被拒绝 · 请重试"),
+        "a unique failure reason and helper text stay visible together"
+    );
+}
+
+#[test]
+fn network_rejection_detail_keeps_request_context_and_lists_reason_once() {
+    let fake = FakeServices::new().with_state(network_domain_with(
+        1,
+        "device-1-1",
+        &[("conn-existing", "device-1")],
+    ));
+    let (mut controller, shared) = controller_pair(fake);
+    controller.open_page(PageId::Network);
+
+    controller.handle_event(event(
+        "network.activate:profile-1",
+        UserEventKind::Activated,
+    ));
+    let token = pending_token(&controller);
+    confirm(&mut controller, &token);
+    let first = shared.submissions()[0].clone();
+    shared.push_action(result_for(&first, "accepted", Some(1), None, None));
+    assert!(controller.pump());
+    shared.set_domain(network_domain_with_connections(
+        2,
+        "device-1-1",
+        &[("conn-1", "device-1", json!(2), Some("profile-1"))],
+    ));
+    assert!(controller.pump());
+    assert!(matches!(
+        controller.row("network.activate:profile-1").status,
+        RowStatus::Confirmed { ref value } if value == "连接 conn-1"
+    ));
+
+    controller.handle_event(event(
+        "network.activate:profile-1",
+        UserEventKind::Activated,
+    ));
+    let token = pending_token(&controller);
+    confirm(&mut controller, &token);
+    let second = shared.submissions()[1].clone();
+    shared.push_action(result_for(
+        &second,
+        "rejected",
+        None,
+        Some("not_authorized"),
+        Some("backend refused"),
+    ));
+    assert!(controller.pump());
+    assert!(matches!(
+        controller.row("network.activate:profile-1").status,
+        RowStatus::Rejected { ref code, .. } if code == "not_authorized"
+    ));
+
+    let view = controller.render_current();
+    let sections = presentation::page_sections_for_view(&view);
+    let row = sections
+        .groups
+        .iter()
+        .flat_map(|group| &group.rows)
+        .find(|row| row.control_id == "network.activate.button.profile-1")
+        .expect("network profile row is presented");
+    let detail = row
+        .detail
+        .as_deref()
+        .expect("rejected row keeps its detail");
+    assert_eq!(
+        detail.matches("not_authorized/backend refused").count(),
+        1,
+        "the bare failure reason must not repeat inside the receipt detail: {detail}"
+    );
+    assert!(
+        detail.contains("类型 802-11-wireless；申请前核对整机影响"),
+        "the base row helper stays visible: {detail}"
+    );
+    assert!(
+        detail.contains("已拒绝"),
+        "receipt state is present: {detail}"
+    );
+    assert!(
+        detail.contains("本次申请 Home"),
+        "requested value is present: {detail}"
+    );
+    assert!(
+        detail.contains("上次确认 连接 conn-1"),
+        "last confirmed value is present: {detail}"
+    );
+    assert_eq!(row.state, RowVisualState::Rejected);
+    assert_eq!(row.state_text, Some("已拒绝"));
+}
+
+#[test]
 fn common_notices_stay_in_their_own_status_group() {
     let controls = vec![
         message_control(
