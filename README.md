@@ -44,9 +44,9 @@ host renders the shared SDK controls, supports the 1100 × 680 and 360 × 620
 layouts, category search and keyboard navigation; full runtime acceptance
 against live hardware services still follows.
 The authoritative behavior is the design in the project design repository
-(`tsic/lume-design`, private; ask a maintainer for access), under
-`luwe-settings/`, anchored at
-`tsic/lume-design@0a9751a333a713cf2a57bf48f21cddc9768f66fd`:
+(`gitea.tsic.top/tsic/luwe-design`, private; ask a maintainer for access),
+under `luwe-settings/`, anchored at
+`tsic/luwe-design@d97b0cff7a56881e8fe6930175793b02e69a6d03`:
 
 - `01-scope.md` — position, goals, scope, and forbidden behavior.
 - `design/contracts.md` and `design/modules.md` — external contracts and module
@@ -55,6 +55,9 @@ The authoritative behavior is the design in the project design repository
   creation and delegation, and display layout trials.
 - `verification/criteria.md` and `verification/uat.md` — acceptance criteria and
   user acceptance steps.
+
+The clause-to-code and test mapping, current gap list and minimal-fix map are
+in `docs/clause-test-map.md` and `docs/design-gap-audit.md`.
 
 ## Architecture
 
