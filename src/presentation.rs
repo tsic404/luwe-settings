@@ -5,7 +5,7 @@
 //! emphasis here, leaving page builders' flat control order and business
 //! semantics untouched.
 
-use luwe_sdk_controls::{Availability, BusinessStatus, ControlModel};
+use luwe_sdk::{Availability, BusinessStatus, ControlModel};
 
 use crate::model::{PageId, RowOutcome, RowOutcomeKind};
 use crate::preferences::keys;

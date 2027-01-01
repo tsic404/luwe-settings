@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use luwe_sdk_controls::{
+use luwe_sdk::{
     AccessibilityPreferences, ControlModel, DisplayTokens, Theme, UserEvent, UserEventKind,
 };
 use serde_json::{json, Value as Json};
@@ -1381,18 +1381,18 @@ impl SettingsController {
             .then(|| action_id("nav", current_page.id()));
         let items = visible
             .into_iter()
-            .map(|page| luwe_sdk_controls::NavigationItem {
+            .map(|page| luwe_sdk::NavigationItem {
                 target_id: action_id("nav", page.id()),
                 label: page.title().to_string(),
-                availability: luwe_sdk_controls::Availability::Enabled,
+                availability: luwe_sdk::Availability::Enabled,
             })
             .collect();
-        ControlModel::NavigationGroup(luwe_sdk_controls::NavigationGroup {
-            control_id: luwe_sdk_controls::ControlId::new("navigation"),
+        ControlModel::NavigationGroup(luwe_sdk::NavigationGroup {
+            control_id: luwe_sdk::ControlId::new("navigation"),
             name: "设置".into(),
             items,
             current,
-            direction: luwe_sdk_controls::Direction::Ltr,
+            direction: luwe_sdk::Direction::Ltr,
         })
     }
 
@@ -1404,7 +1404,7 @@ impl SettingsController {
             None,
             None,
             Some(&self.search),
-            luwe_sdk_controls::Availability::Enabled,
+            luwe_sdk::Availability::Enabled,
             None,
         )
     }
@@ -1416,8 +1416,8 @@ impl SettingsController {
                 "search.clear",
                 "search:clear",
                 "清除搜索",
-                luwe_sdk_controls::Availability::Enabled,
-                luwe_sdk_controls::BusinessStatus::Idle,
+                luwe_sdk::Availability::Enabled,
+                luwe_sdk::BusinessStatus::Idle,
                 None,
             ));
         }
@@ -1426,7 +1426,7 @@ impl SettingsController {
                 "search.empty",
                 "没有匹配的分类",
                 "清除搜索或返回分类列表。",
-                luwe_sdk_controls::MessageSeverity::Info,
+                luwe_sdk::MessageSeverity::Info,
                 None,
             ));
         }

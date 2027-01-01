@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use luwe_sdk_controls::{
+use luwe_sdk::{
     ActionId, Availability, BusinessStatus, ControlModel, MessageSeverity, Theme, UserEvent,
     UserEventKind,
 };
@@ -360,10 +360,24 @@ fn bluetooth_domain(
     )
 }
 
+fn test_view_id() -> luwe_sdk::ViewId {
+    static VIEW_ID: std::sync::OnceLock<luwe_sdk::ViewId> = std::sync::OnceLock::new();
+    *VIEW_ID.get_or_init(|| {
+        let runtime =
+            luwe_sdk::HeadlessRuntime::new().expect("headless runtime for test event identities");
+        luwe_sdk::ViewId {
+            runtime_id: runtime.runtime_id(),
+            value: 0,
+        }
+    })
+}
+
 fn event(action: &str, kind: UserEventKind) -> UserEvent {
     UserEvent {
-        model_revision: 1,
+        view_id: test_view_id(),
+        control_id: luwe_sdk::ControlId::new("test"),
         action_id: ActionId::new(action),
+        revision: 1,
         kind,
     }
 }
@@ -387,7 +401,7 @@ fn control<'a>(view: &'a crate::model::PageView, id: &str) -> &'a ControlModel {
         .unwrap_or_else(|| panic!("missing control {id}"))
 }
 
-fn field_model<'a>(view: &'a crate::model::PageView, id: &str) -> &'a luwe_sdk_controls::Field {
+fn field_model<'a>(view: &'a crate::model::PageView, id: &str) -> &'a luwe_sdk::Field {
     match control(view, id) {
         ControlModel::Field(field) => field,
         other => panic!("control {id} is not a field: {other:?}"),

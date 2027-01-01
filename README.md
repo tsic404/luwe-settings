@@ -37,12 +37,14 @@ application for the user.
 
 ## Status
 
-**Initial implementation in place.** The first code PR adds the Rust/GTK 4
-application host, the data model and state machine, a `luwe-services` client
-adapter, page control models for all categories, unit tests and CI. The GTK
-host renders the shared SDK controls, supports the 1100 × 680 and 360 × 620
-layouts, category search and keyboard navigation; full runtime acceptance
-against live hardware services still follows.
+**Initial implementation in place.** The application host, data model and state
+machine, `luwe-services` client adapter, page control models for all categories,
+unit tests and CI are in place. The host runs on the published `luwe-sdk`
+facade with neutral windows, handles and view models only; it requests the
+1100 × 680 and 360 × 620 window sizes, renders the shared SDK controls and
+supports category search; full runtime acceptance against live hardware
+services and the facade-only interaction gaps reported on TSI-5665 still
+follow.
 The authoritative behavior is the design in the project design repository
 (`gitea.tsic.top/tsic/luwe-design`, private; ask a maintainer for access),
 under `luwe-settings/`, anchored at
@@ -73,21 +75,22 @@ in `docs/clause-test-map.md` and `docs/design-gap-audit.md`.
   focused rules for the weekly DND plan, bounded display trials, scoped
   preference stores and SDK locale preview.
 - `src/pages.rs` — host-owned page skeletons for all 14 categories, using only
-  merged `luwe-sdk-controls` model types. Pages without a formal client or
+  neutral `luwe-sdk` model types. Pages without a formal client or
   authorization path keep readable facts and disable writes with a reason.
 - `src/presentation.rs` — host-side setting-group assignment and row-state
   classification; it keeps SDK controls unchanged while defining titled cards,
   row scope/value/action composition and distinct disabled, read-only, waiting,
   rejected, partial, failed and success states.
-- `src/main.rs` — GTK 4 window, responsive host around the shared SDK
-  controls, category navigation and search, and headless `--self-check` /
-  `--version` modes.
+- `src/composition.rs` — neutral `WindowSpec`, `PresentationIntent` and
+  `ViewModel` composition for the settings shell and its pages.
+- `src/main.rs` — thin `luwe-sdk` facade host: window loop, category
+  navigation and search, and display-free `--self-check` / `--version` modes.
 
 ## Build, test and run
 
 ```sh
 cargo build
-cargo test            # GTK row tests need a display; use `xvfb-run -a cargo test` on headless hosts
+cargo test            # headless; no display is required
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo run -- --self-check
@@ -97,7 +100,9 @@ cargo run -- --narrow  # 360 × 620 narrow window
 
 The `Makefile` exposes the same entry points (`make check`, `make run`).
 CI runs formatting, clippy, tests (under Xvfb), build and `--self-check` on
-Ubuntu with GTK 4 development headers.
+Ubuntu; the application source and its direct Cargo dependencies contain no
+GTK/GDK/GLib/Cairo/Pango crates, so the graphics stack enters only through
+`luwe-sdk`.
 
 ## Install and launcher entry
 
@@ -137,10 +142,10 @@ name. It does not exercise a real launcher.
   app banners have no confirmed client/authorization path yet; those pages are
   read-only or disabled with visible reasons.
 - Unit tests do not cover live hardware services or D-Bus authorization flows;
-  those user journeys are checked separately. The GTK host is exercised on the
-  desktop with a local `luwe-services` fixture for protocol-level pages, but
-  real hardware devices (network, audio, Bluetooth, power, displays) still
-  require runtime acceptance on a real session.
+  those user journeys are checked separately. The facade host runs with a local
+  `luwe-services` fixture for protocol-level pages, but real hardware devices
+  (network, audio, Bluetooth, power, displays) still require runtime acceptance
+  on a real session.
 - Installed launcher discovery and launch are not verified here: the current
   Shell launcher uses demo data, so the installed entry needs real Shell and
   Session integration plus verification in a LUWE session.

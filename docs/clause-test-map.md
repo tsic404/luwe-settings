@@ -18,6 +18,12 @@ is only partly wired; **缺失** means the core behavior is not implemented and
 only a disabled entry or placeholder remains; **不适用** means the clause is
 not applicable to this repository or revision.
 
+Host migration note: the p2 slice moved the host to the merged `luwe-sdk`
+facade. The GTK host, its CSS classes, its focus helpers and the 23 bin tests
+named `gtk_*` / `host_*` below are historical baseline evidence only; the
+display-free `src/composition.rs` tests now cover the window spec, view-model
+composition and headless runtime model/event revisions.
+
 ## Contract clauses
 
 | Clause | Implementation symbols | Unit tests | Verdict | Notes |

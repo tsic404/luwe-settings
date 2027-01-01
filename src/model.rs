@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use luwe_sdk_controls::{
+use luwe_sdk::{
     ActionId, ActionSpec, Availability, BusinessStatus, Button, ControlId, ControlModel, Direction,
     Field, MessageBar, MessageSeverity, SelectionList, SelectionOption, Switch,
 };
