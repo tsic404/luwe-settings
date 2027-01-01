@@ -1,5 +1,6 @@
 //! LUWE settings center.
 
+pub mod composition;
 pub mod controller;
 pub mod display;
 pub mod dnd;

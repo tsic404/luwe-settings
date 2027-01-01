@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use luwe_sdk_controls::{
+use luwe_sdk::{
     AccessibilityPreferences, ActionId, ActionSpec, Availability, BusinessStatus,
     ConfirmationDialog, ControlId, ControlModel, Direction, MessageSeverity, SelectionOption,
 };
@@ -1951,9 +1951,9 @@ fn appearance(controller: &SettingsController, controls: &mut PageDraft) {
     }
     let sample = controller.sample_preview();
     let sample_theme = match sample.display_tokens.theme {
-        luwe_sdk_controls::Theme::Light => "浅色",
-        luwe_sdk_controls::Theme::Dark => "深色",
-        luwe_sdk_controls::Theme::HighContrast => "高对比",
+        luwe_sdk::Theme::Light => "浅色",
+        luwe_sdk::Theme::Dark => "深色",
+        luwe_sdk::Theme::HighContrast => "高对比",
     };
     controls.push(read_field(
         "appearance.sample",
@@ -2711,7 +2711,7 @@ fn accessibility(controller: &SettingsController, controls: &mut PageDraft) {
 
 /// Expose the SDK tokens the page skeleton expects so the GTK host and tests
 /// build them from the same preferences.
-pub fn display_tokens(controller: &SettingsController) -> luwe_sdk_controls::DisplayTokens {
+pub fn display_tokens(controller: &SettingsController) -> luwe_sdk::DisplayTokens {
     controller.display_tokens()
 }
 

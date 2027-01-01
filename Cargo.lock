@@ -1025,9 +1025,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "luwe-sdk"
+version = "1.0.0"
+source = "git+https://github.com/tsic404/luwe-sdk?rev=e3fd82443a083c996df733a6161eadb9ab73a0f2#e3fd82443a083c996df733a6161eadb9ab73a0f2"
+dependencies = [
+ "gtk4",
+ "luwe-sdk-controls",
+]
+
+[[package]]
 name = "luwe-sdk-controls"
 version = "0.1.0"
-source = "git+https://github.com/tsic404/luwe-sdk?rev=a52bc83677111a474527638ae0ba961e9ea581dc#a52bc83677111a474527638ae0ba961e9ea581dc"
+source = "git+https://github.com/tsic404/luwe-sdk?rev=e3fd82443a083c996df733a6161eadb9ab73a0f2#e3fd82443a083c996df733a6161eadb9ab73a0f2"
 dependencies = [
  "gtk4",
 ]
@@ -1035,7 +1044,7 @@ dependencies = [
 [[package]]
 name = "luwe-sdk-locale"
 version = "0.1.0"
-source = "git+https://github.com/tsic404/luwe-sdk?rev=a52bc83677111a474527638ae0ba961e9ea581dc#a52bc83677111a474527638ae0ba961e9ea581dc"
+source = "git+https://github.com/tsic404/luwe-sdk?rev=e3fd82443a083c996df733a6161eadb9ab73a0f2#e3fd82443a083c996df733a6161eadb9ab73a0f2"
 dependencies = [
  "fixed_decimal",
  "icu",
@@ -1064,9 +1073,8 @@ name = "luwe-settings"
 version = "0.1.0"
 dependencies = [
  "futures-util",
- "gtk4",
  "libc",
- "luwe-sdk-controls",
+ "luwe-sdk",
  "luwe-sdk-locale",
  "luwe-services",
  "serde",
